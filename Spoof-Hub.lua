@@ -44,7 +44,7 @@ end
 -- CACHES GLOBAIS
 -- ============================================
 local CONTENT_BASE = "https://raw.githubusercontent.com/wagnerggskks-droid/Meshs/main/"
-local FOLDER = "Spoof Meshs"
+local FOLDER = ".Spoof Meshs"
 if not isfolder(FOLDER) then makefolder(FOLDER) end
 local gca = getcustomasset or getsynasset
 
@@ -2606,6 +2606,13 @@ end)
 
 AnimationTab.AddButton("Tool animation", function()
     local ok, src = pcall(function() return game:HttpGet("https://pastebin.com/raw/FPjidmqx") end)
+    if not ok or type(src) ~= "string" or #src < 100 then return end
+    local fn = loadstring(src); if not fn then return end
+    pcall(fn)
+end)
+
+AnimationTab.AddButton("Super Sword animation", function()
+    local ok, src = pcall(function() return game:HttpGet("https://pastebin.com/raw/yfKs2d92") end)
     if not ok or type(src) ~= "string" or #src < 100 then return end
     local fn = loadstring(src); if not fn then return end
     pcall(fn)
