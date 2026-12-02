@@ -44,32 +44,51 @@ end
 -- CACHES GLOBAIS
 -- ============================================
 local CONTENT_BASE = "https://raw.githubusercontent.com/wagnerggskks-droid/Meshs/main/"
-local FOLDER = ".Spoof Meshs"
-if not isfolder(FOLDER) then makefolder(FOLDER) end
+local FOLDER = ".Spoof-Hub/.Spoof Meshs"
+
+if not isfolder(".Spoof-Hub") then
+    makefolder(".Spoof-Hub")
+end
+
+if not isfolder(FOLDER) then
+    makefolder(FOLDER)
+end
+
 local gca = getcustomasset or getsynasset
 
 local _GLOBAL_ASSET_CACHE = {}
 local _GLOBAL_HEIGHT_CACHE = {}
 
 local function downloadFileShared(fileName)
-    if _GLOBAL_ASSET_CACHE[fileName] then return _GLOBAL_ASSET_CACHE[fileName] end
+    if _GLOBAL_ASSET_CACHE[fileName] then
+        return _GLOBAL_ASSET_CACHE[fileName]
+    end
+
     local safeName = fileName:gsub("%s+", "_")
     local filePath = FOLDER .. "/" .. safeName
+
     if not isfile(filePath) then
         local urlName = fileName:gsub("%s+", "%%20")
         local ok, data = pcall(game.HttpGet, game, CONTENT_BASE .. urlName)
+
         if ok and type(data) == "string" and #data > 0 then
             writefile(filePath, data)
         else
             return nil
         end
     end
-    if not gca then return nil end
+
+    if not gca then
+        return nil
+    end
+
     local ok, asset = pcall(gca, filePath)
+
     if ok and type(asset) == "string" and #asset > 0 then
         _GLOBAL_ASSET_CACHE[fileName] = asset
         return asset
     end
+
     return nil
 end
 
