@@ -2780,10 +2780,10 @@ AnimationTab.AddButton("Dances", function()
     local toolNames = {
         "Smug", "Fresh", "Take The L", "Left Right", "Boogie",
         "Rakuten Lemonade", "Egypt", "Arona Dance", "Kazotsky Kick",
-        "Premissas", "Rat Dance", "Class-C14", "Caramelldansen", "Spooky Month",
+        "Premissas", "Rat Dance", "C14", "Caramelldansen", "Spooky Month",
         "Lemon Melon Cookie", "Fright Funk", "Liar Dance", "Internet Yamero",
-        "Mannrobics", "Robot", "It's a Secret", "Monoko", "Moongazer",
-        "Panic In Static", "idk dance name", "Dia Delicia"
+        "Mannrobics", "Robot", "It's a Secret", "Monoko", "Moon Gazer",
+        "Static", "Hop", "Dia Delicia"
     }
     for _, name in ipairs(toolNames) do
         local old = Backpack:FindFirstChild(name)
@@ -2813,7 +2813,7 @@ AnimationTab.AddButton("Dances", function()
     CreateDanceTool("Kazotsky Kick", anims8903:FindFirstChild("Kazotsky Kick"), 1)
     CreateDanceTool("Premissas", megaPack2:WaitForChild("Blue Shirt"), 1)
     CreateDanceTool("Rat Dance", 117971041844492, 1)
-    CreateDanceTool("Class-C14", megaPack2:WaitForChild("ClassC14"), 1)
+    CreateDanceTool("C14", megaPack2:WaitForChild("ClassC14"), 1)
     CreateDanceTool("Caramelldansen", pack69299:FindFirstChild("Imported Animation Clip"), 1)
     CreateDanceTool("Spooky Month", pack11512:FindFirstChild("Pump Idle"), 1)
     CreateDanceTool("Lemon Melon Cookie", megaPack2:WaitForChild("Lemon Melon Cookie"), 1)
@@ -2824,9 +2824,9 @@ AnimationTab.AddButton("Dances", function()
     CreateDanceTool("Robot", pack93824:FindFirstChild("Reanimated"), 1)
     CreateDanceTool("It's a Secret", pack17767:FindFirstChild("StockDance One"), 1)
     CreateDanceTool("Monoko", megaPack2:WaitForChild("monoko working"), 1)
-    CreateDanceTool("Moongazer", 80947480089411, 1)
-    CreateDanceTool("Panic In Static", megaPack2:WaitForChild("Imported Animation Clip"), 1)
-    CreateDanceTool("idk dance name", megaPack2:WaitForChild("number"), 1)
+    CreateDanceTool("Moon Gazer", 80947480089411, 1)
+    CreateDanceTool("Static", megaPack2:WaitForChild("Imported Animation Clip"), 1)
+    CreateDanceTool("Hop", megaPack2:WaitForChild("number"), 1)
     CreateNativeDanceTool("Dia Delicia", "rbxassetid://115314801778772")
 end)
 
