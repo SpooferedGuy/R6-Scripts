@@ -2778,11 +2778,12 @@ AnimationTab.AddButton("Dances", function()
 
     --// Remove tools antigas para evitar duplicar //--
     local toolNames = {
-        "Smug", "Fresh", "Take The L", "Two", "Boogie Down",
-        "Rakuten Lemonade", "Egypt Dance", "Arona Dance", "Kazotsky Kick",
-        "Staggering", "Rat Dance", "C14", "Caramell Dansen", "Spooky Month",
+        "Smug", "Fresh", "Take The L", "Left Right", "Boogie",
+        "Rakuten Lemonade", "Egypt", "Arona Dance", "Kazotsky Kick",
+        "Premissas", "Rat Dance", "Class-C14", "Caramelldansen", "Spooky Month",
         "Lemon Melon Cookie", "Fright Funk", "Liar Dance", "Internet Yamero",
-        "Mannrobics", "Reanimated", "Dia Delicia"
+        "Mannrobics", "Robot", "It's a Secret", "Monoko", "Moongazer",
+        "Panic In Static", "idk dance name", "Dia Delicia"
     }
     for _, name in ipairs(toolNames) do
         local old = Backpack:FindFirstChild(name)
@@ -2798,20 +2799,21 @@ AnimationTab.AddButton("Dances", function()
     local pack16621 = game:GetObjects("rbxassetid://16621824519")[1].AnimSaves
     local pack93309 = game:GetObjects("rbxassetid://93309532260574")[1].Emotes.AnimSaves
     local pack93824 = game:GetObjects("rbxassetid://9382474754")[1].AnimSaves
+    local pack17767 = game:GetObjects("rbxassetid://17767173972")[1].AnimSaves
 
     --// Cria todas as tools //--
     CreateDanceTool("Smug", 6512463532, 1)
     CreateDanceTool("Fresh", pack93309:FindFirstChild("Fresh"), 1)
     CreateDanceTool("Take The L", anims8903:FindFirstChild("Take The L"), 1)
-    CreateDanceTool("Two", megaPack2:WaitForChild("Two"), 1)
-    CreateDanceTool("Boogie Down", pack16621:FindFirstChild("Boogie Down"), 1.1)
+    CreateDanceTool("Left Right", megaPack2:WaitForChild("Two"), 1)
+    CreateDanceTool("Boogie", pack16621:FindFirstChild("Boogie Down"), 1.1)
     CreateDanceTool("Rakuten Lemonade", megaPack2:WaitForChild("rakuten"), 1)
-    CreateDanceTool("Egypt Dance", megaPack2:WaitForChild("Egypt R6"), 1)
+    CreateDanceTool("Egypt", megaPack2:WaitForChild("Egypt R6"), 1)
     CreateDanceTool("Arona Dance", megaPack2:WaitForChild("The One Arona Dance"), 1)
     CreateDanceTool("Kazotsky Kick", anims8903:FindFirstChild("Kazotsky Kick"), 1)
-    CreateDanceTool("Staggering", megaPack2:WaitForChild("Blue Shirt"), 1)
+    CreateDanceTool("Premissas", megaPack2:WaitForChild("Blue Shirt"), 1)
     CreateDanceTool("Rat Dance", 117971041844492, 1)
-    CreateDanceTool("Vocaloid", megaPack2:WaitForChild("ClassC14"), 1)
+    CreateDanceTool("Class-C14", megaPack2:WaitForChild("ClassC14"), 1)
     CreateDanceTool("Caramelldansen", pack69299:FindFirstChild("Imported Animation Clip"), 1)
     CreateDanceTool("Spooky Month", pack11512:FindFirstChild("Pump Idle"), 1)
     CreateDanceTool("Lemon Melon Cookie", megaPack2:WaitForChild("Lemon Melon Cookie"), 1)
@@ -2820,6 +2822,11 @@ AnimationTab.AddButton("Dances", function()
     CreateDanceTool("Internet Yamero", megaPack2:WaitForChild("internet yamero"), 1)
     CreateDanceTool("Mannrobics", 3678753938, 1)
     CreateDanceTool("Robot", pack93824:FindFirstChild("Reanimated"), 1)
+    CreateDanceTool("It's a Secret", pack17767:FindFirstChild("StockDance One"), 1)
+    CreateDanceTool("Monoko", megaPack2:WaitForChild("monoko working"), 1)
+    CreateDanceTool("Moongazer", 80947480089411, 1)
+    CreateDanceTool("Panic In Static", megaPack2:WaitForChild("Imported Animation Clip"), 1)
+    CreateDanceTool("idk dance name", megaPack2:WaitForChild("number"), 1)
     CreateNativeDanceTool("Dia Delicia", "rbxassetid://115314801778772")
 end)
 
