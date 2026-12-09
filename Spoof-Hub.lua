@@ -4,9 +4,134 @@ local UI = Build({
     ScriptName = "SpoofHub - R6Scripts",
 })
 
+-- ============================================
+-- AUTO EXECUTE ON TELEPORT (injeta na aba Settings da library)
+-- ============================================
+local queueteleport = (type(queue_on_teleport) == "function" and queue_on_teleport)
+    or (syn and syn.queue_on_teleport)
+    or (fluxus and fluxus.queue_on_teleport)
+
+local AUTO_EXECUTE_URL = "https://raw.githubusercontent.com/SpooferedGuy/R6-Scripts/refs/heads/main/Spoof-Hub.lua"
+
+local KeepAutoExecute = true
+local TeleportCheck = false
+
+game:GetService("Players").LocalPlayer.OnTeleport:Connect(function(State)
+    if not KeepAutoExecute or TeleportCheck or not queueteleport then return end
+    TeleportCheck = true
+    pcall(queueteleport, "loadstring(game:HttpGet('" .. AUTO_EXECUTE_URL .. "'))()")
+end)
+
+-- Localiza a página da aba Settings (a que tem o TextBox de nome de config)
+local SettingsPage
+local Container = UI.Main:FindFirstChildWhichIsA("Frame") -- pode não ser o Container direto
+-- procura o Container real: Frame filho do Main que contém ScrollingFrames de abas
+for _, child in ipairs(UI.Main:GetChildren()) do
+    if child:IsA("Frame") then
+        for _, sub in ipairs(child:GetChildren()) do
+            if sub:IsA("ScrollingFrame") then
+                -- achou o Container
+                for _, page in ipairs(child:GetChildren()) do
+                    if page:IsA("ScrollingFrame") then
+                        local box = page:FindFirstChildWhichIsA("TextBox", true)
+                        if box and box.PlaceholderText == "Enter a configuration name..." then
+                            SettingsPage = page
+                            break
+                        end
+                    end
+                end
+            end
+        end
+        if SettingsPage then break end
+    end
+end
+
+if SettingsPage then
+    -- Constrói o toggle manualmente no mesmo estilo da library
+    local TweenService = game:GetService("TweenService")
+    local THEME = {
+        Secondary = Color3.fromRGB(35, 35, 42),
+        Tertiary  = Color3.fromRGB(45, 45, 55),
+        Accent    = Color3.fromRGB(220, 50, 50),
+        Text      = Color3.fromRGB(240, 240, 245),
+    }
+    local FONT     = Enum.Font.GothamMedium
+    local FONTBOLD = Enum.Font.GothamBold
+
+    local state = true
+    local frame = Instance.new("Frame")
+    frame.Size = UDim2.new(1, 0, 0, 45)
+    frame.BackgroundColor3 = THEME.Secondary
+    frame.BorderSizePixel = 0
+    frame.Parent = SettingsPage
+
+    local corner = Instance.new("UICorner")
+    corner.CornerRadius = UDim.new(0, 8)
+    corner.Parent = frame
+
+    local pad = Instance.new("UIPadding")
+    pad.PaddingTop = UDim.new(0, 12)
+    pad.PaddingBottom = UDim.new(0, 12)
+    pad.PaddingLeft = UDim.new(0, 12)
+    pad.PaddingRight = UDim.new(0, 12)
+    pad.Parent = frame
+
+    local lbl = Instance.new("TextLabel")
+    lbl.BackgroundTransparency = 1
+    lbl.Size = UDim2.new(1, -90, 1, 0)
+    lbl.Font = FONT
+    lbl.Text = "Auto Execute on Teleport"
+    lbl.TextColor3 = THEME.Text
+    lbl.TextSize = 19
+    lbl.TextXAlignment = Enum.TextXAlignment.Left
+    lbl.Parent = frame
+
+    local switch = Instance.new("TextButton")
+    switch.Size = UDim2.fromOffset(60, 30)
+    switch.Position = UDim2.new(1, -60, 0.5, -15)
+    switch.BackgroundColor3 = THEME.Accent
+    switch.BorderSizePixel = 0
+    switch.Text = ""
+    switch.AutoButtonColor = false
+    switch.Parent = frame
+
+    local sCorner = Instance.new("UICorner")
+    sCorner.CornerRadius = UDim.new(0, 15)
+    sCorner.Parent = switch
+
+    local knob = Instance.new("Frame")
+    knob.Size = UDim2.fromOffset(21, 21)
+    knob.Position = UDim2.new(1, -25, 0.5, -10)
+    knob.BackgroundColor3 = Color3.new(1, 1, 1)
+    knob.BorderSizePixel = 0
+    knob.Parent = switch
+
+    local kCorner = Instance.new("UICorner")
+    kCorner.CornerRadius = UDim.new(0, 11)
+    kCorner.Parent = knob
+
+    local function tween(o, t, p)
+        TweenService:Create(o,
+            TweenInfo.new(t, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
+            p):Play()
+    end
+
+    switch.MouseButton1Click:Connect(function()
+        state = not state
+        KeepAutoExecute = state
+        if not state then TeleportCheck = false end
+        tween(switch, 0.15, {
+            BackgroundColor3 = state and THEME.Accent or THEME.Tertiary
+        })
+        tween(knob, 0.15, {
+            Position = state and UDim2.new(1, -25, 0.5, -10) or UDim2.fromOffset(5, 5)
+        })
+    end)
+end
+
 local GenderTab    = UI.CreateTab("Gender🧬")
 local CharacterTab = UI.CreateTab("Character👤")
-local AnimationTab = UI.CreateTab("Animations 💃")
+local AnimationTab = UI.CreateTab("Animations💃")
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -2630,7 +2755,7 @@ AnimationTab.AddButton("Tool animation", function()
     pcall(fn)
 end)
 
-AnimationTab.AddButton("Super Sword animation", function()
+AnimationTab.AddButton("Better R6 animation", function()
     local ok, src = pcall(function() return game:HttpGet("https://pastebin.com/raw/yfKs2d92") end)
     if not ok or type(src) ~= "string" or #src < 100 then return end
     local fn = loadstring(src); if not fn then return end
@@ -3203,3 +3328,274 @@ end
 AnimationTab.AddButton("Custom Backpack", function()
     iniciarBackpackScript()
 end)
+
+--==================================================
+-- CHAR SYSTEM OTIMIZADO
+-- SOMENTE BOTÕES
+-- CharTab já deve existir
+--==================================================
+
+local Players = game:GetService("Players")
+
+local selff = Players.LocalPlayer
+
+local IsA = game.IsA
+local Destroy = game.Destroy
+local GetChildren = game.GetChildren
+local FindFirstChild = game.FindFirstChild
+
+local ServerStorage = game:GetService("ServerStorage")
+
+--==================================================
+-- CACHE
+--==================================================
+
+local UserIdCache = {}
+local DescriptionCache = {}
+local ActiveTasks = {}
+
+--==================================================
+-- OBTER USER ID
+--==================================================
+
+local function GetUserIdFromName(name)
+local player = Players:FindFirstChild(name)
+
+if player then  
+    return player.UserId  
+end  
+
+local key = string.lower(name)  
+
+if UserIdCache[key] then  
+    return UserIdCache[key]  
+end  
+
+local success, id = pcall(function()  
+    return Players:GetUserIdFromNameAsync(name)  
+end)  
+
+if success and id then  
+    UserIdCache[key] = id  
+    return id  
+end  
+
+return nil
+
+end
+
+--==================================================
+-- OBTER DESCRIÇÃO
+--==================================================
+
+local function GetDescription(UserId)
+if DescriptionCache[UserId] then
+return DescriptionCache[UserId]
+end
+
+local success, Desc = pcall(function()  
+    return Players:GetHumanoidDescriptionFromUserIdAsync(UserId)  
+end)  
+
+if success and Desc then  
+    DescriptionCache[UserId] = Desc  
+    return Desc  
+end  
+
+return nil
+
+end
+
+--==================================================
+-- APLICAR APARÊNCIA
+--==================================================
+
+local function ApplyCharacter(UserId, targetPlayer)
+targetPlayer = targetPlayer or selff
+
+if ActiveTasks[targetPlayer] then  
+    return  
+end  
+
+ActiveTasks[targetPlayer] = true  
+
+task.spawn(function()  
+    pcall(function()  
+        local Desc = GetDescription(UserId)  
+        if not Desc then return end  
+
+        local character = targetPlayer.Character  
+        if not character then return end  
+
+        local humanoid = FindFirstChild(character, "Humanoid")  
+        if not humanoid then return end  
+
+        local created, Data = pcall(function()  
+            return Players:CreateHumanoidModelFromDescriptionAsync(  
+                Desc,  
+                humanoid.RigType,  
+                Enum.AssetTypeVerification.ClientOnly  
+            )  
+        end)  
+
+        if not created or not Data then  
+            return  
+        end  
+
+        local NewItems = {}  
+
+        for _, v in ipairs(GetChildren(Data)) do  
+            if IsA(v, "Shirt")  
+                or IsA(v, "Pants")  
+                or IsA(v, "BodyColors")  
+                or IsA(v, "Accessory")  
+                or IsA(v, "CharacterMesh") then  
+
+                local cloneSuccess, Clone = pcall(function()  
+                    return v:Clone()  
+                end)  
+
+                if cloneSuccess and Clone then  
+                    if IsA(Clone, "Accessory") then  
+                        local weld = FindFirstChild(Clone, "AccessoryWeld", true)  
+
+                        if weld and weld.Part1 then  
+                            local part = FindFirstChild(character, weld.Part1.Name)  
+
+                            if part then  
+                                weld.Part1 = part  
+                            end  
+                        end  
+                    end  
+
+                    table.insert(NewItems, Clone)  
+                end  
+            end  
+        end  
+
+        if targetPlayer.Character ~= character then  
+            for _, item in ipairs(NewItems) do  
+                Destroy(item)  
+            end  
+
+            Destroy(Data)  
+            return  
+        end  
+
+        -- Remove aparência antiga  
+        for _, v in ipairs(GetChildren(character)) do  
+            if IsA(v, "Shirt")  
+                or IsA(v, "Pants")  
+                or IsA(v, "BodyColors")  
+                or IsA(v, "Accessory")  
+                or IsA(v, "CharacterMesh")  
+                or IsA(v, "CharacterAppearance") then  
+
+                Destroy(v)  
+            end  
+        end  
+
+        -- Aplica nova aparência  
+        for _, item in ipairs(NewItems) do  
+            item.Parent = character  
+        end  
+
+        Destroy(Data)  
+    end)  
+
+    ActiveTasks[targetPlayer] = nil  
+end)
+
+end
+
+--==================================================
+-- INPUTS
+--==================================================
+CharacterTab.AddSection("Char")
+
+local AvatarNameInput = CharacterTab.AddInput(
+"Char Player",
+"Username do avatar..."
+)
+
+local PlayerNameInput = CharacterTab.AddInput(
+"Other name",
+"Username de quem receberá o char..."
+)
+
+--==================================================
+-- BOTÃO: CHAR EM MIM
+--==================================================
+
+CharacterTab.AddButton("Char Me", function()
+local name = AvatarNameInput.Text
+
+if not name or name == "" then return end  
+
+task.spawn(function()  
+    local UserId = GetUserIdFromName(name)  
+
+    if UserId then  
+        ApplyCharacter(UserId, selff)  
+    end  
+end)
+
+end)
+
+--==================================================
+-- BOTÃO: CHAR EM OUTRO JOGADOR
+--==================================================
+
+CharacterTab.AddButton("Char Other", function()
+local avatarName = AvatarNameInput.Text
+local playerName = PlayerNameInput.Text
+
+if not avatarName or avatarName == "" then return end  
+if not playerName or playerName == "" then return end  
+
+local targetPlayer  
+
+for _, player in ipairs(Players:GetPlayers()) do  
+    if string.lower(player.Name) == string.lower(playerName)  
+        or string.lower(player.DisplayName) == string.lower(playerName) then  
+
+        targetPlayer = player  
+        break  
+    end  
+end  
+
+if not targetPlayer then return end  
+
+task.spawn(function()  
+    local UserId = GetUserIdFromName(avatarName)  
+
+    if UserId then  
+        ApplyCharacter(UserId, targetPlayer)  
+    end  
+end)
+
+end)
+
+
+--==================================================
+-- BOTÃO: CHAR ALL (MENOS VOCÊ)
+--==================================================
+
+CharacterTab.AddButton("Char all", function()
+    local avatarName = AvatarNameInput.Text
+
+    if not avatarName or avatarName == "" then return end
+
+    task.spawn(function()
+        local UserId = GetUserIdFromName(avatarName)
+
+        if not UserId then return end
+
+        for _, player in ipairs(Players:GetPlayers()) do
+            if player ~= selff then
+                ApplyCharacter(UserId, player)
+            end
+        end
+    end)
+end)
+
