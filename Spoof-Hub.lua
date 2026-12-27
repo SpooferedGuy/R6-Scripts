@@ -137,6 +137,656 @@ local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local LocalPlayer = Players.LocalPlayer
 
+-- ============================================
+-- PHYSICS (Spring original do OG-RC, adaptado para Weld do R6)
+-- ============================================
+local PhysicsEnabled = false
+-- Multiplicadores do OG-RC: posição começa em 1 e rotação em 4.
+local PositionPhysicsMultiply = 1
+local RotationPhysicsMultiply = 4
+local PhysicsRecords = {}
+-- Pivô físico único do conjunto Mesh C (Rod, Sphere e Tip), em coordenadas
+-- locais do Torso. Corresponde ao ponto de conexão usado como referência
+-- pelo próprio conjunto; não altera os C0 neutros nem a posição-base dos meshes.
+local MESH_C_PHYSICS_PIVOT = Vector3.new(0.0072, -0.9719, -0.5)
+-- Um único estado de Spring por BasePart para o conjunto Mesh C + Mesh Cruel.
+-- Isso impede que a ordem de pairs() escolha Springs diferentes a cada frame.
+local PhysicsGroupStates = setmetatable({}, { __mode = "k" })
+local PhysicsChildConnection
+local PhysicsRemovedConnection
+local PhysicsCharacter = nil
+
+local Spring = {}
+Spring.__index = Spring
+
+function Spring.new(initial)
+    local p0 = initial or Vector3.zero
+    return setmetatable({
+        _clock = os.clock,
+        _time0 = os.clock(),
+        _position0 = p0,
+        _velocity0 = 0 * p0,
+        _target = p0,
+        _damper = 1,
+        _speed = 1,
+    }, Spring)
+end
+
+function Spring:Impulse(velocity)
+    self.Velocity = self.Velocity + velocity
+end
+
+function Spring:SetTarget(value, doNotAnimate)
+    if doNotAnimate then
+        local now = self._clock()
+        self._position0 = value
+        self._velocity0 = 0 * value
+        self._target = value
+        self._time0 = now
+    else
+        self.Target = value
+    end
+end
+
+function Spring:TimeSkip(delta)
+    local now = self._clock()
+    local position, velocity = self:_positionVelocity(now + delta)
+    self._position0 = position
+    self._velocity0 = velocity
+    self._time0 = now
+end
+
+function Spring:_positionVelocity(now)
+    local p0, v0, p1 = self._position0, self._velocity0, self._target
+    local d, s = self._damper, self._speed
+    local t = s * (now - self._time0)
+    local d2 = d * d
+    local h, si, co
+
+    if d2 < 1 then
+        h = math.sqrt(1 - d2)
+        local ep = math.exp(-d * t) / h
+        co, si = ep * math.cos(h * t), ep * math.sin(h * t)
+    elseif d2 == 1 then
+        h = 1
+        local ep = math.exp(-d * t) / h
+        co, si = ep, ep * t
+    else
+        h = math.sqrt(d2 - 1)
+        local u = math.exp((-d + h) * t) / (2 * h)
+        local v = math.exp((-d - h) * t) / (2 * h)
+        co, si = u + v, u - v
+    end
+
+    local a0 = h * co + d * si
+    local a1 = 1 - (h * co + d * si)
+    local a2 = si / s
+    local b0 = -s * si
+    local b1 = s * si
+    local b2 = h * co - d * si
+    return a0 * p0 + a1 * p1 + a2 * v0,
+        b0 * p0 + b1 * p1 + b2 * v0
+end
+
+function Spring.__index(self, key)
+    if Spring[key] then return Spring[key] end
+    if key == "Velocity" then
+        local _, velocity = self:_positionVelocity(self._clock())
+        return velocity
+    elseif key == "Target" then
+        return self._target
+    elseif key == "Damper" then
+        return self._damper
+    elseif key == "Speed" then
+        return self._speed
+    end
+end
+
+function Spring.__newindex(self, key, value)
+    local now = self._clock()
+    if key == "Velocity" then
+        local position = self:_positionVelocity(now)
+        self._position0 = position
+        self._velocity0 = value
+        self._time0 = now
+    elseif key == "Target" then
+        local position, velocity = self:_positionVelocity(now)
+        self._position0, self._velocity0 = position, velocity
+        self._target, self._time0 = value, now
+    elseif key == "Damper" then
+        local position, velocity = self:_positionVelocity(now)
+        self._position0, self._velocity0 = position, velocity
+        self._damper, self._time0 = value, now
+    elseif key == "Speed" then
+        local position, velocity = self:_positionVelocity(now)
+        self._position0, self._velocity0 = position, velocity
+        self._speed, self._time0 = math.max(value, 0), now
+    else
+        rawset(self, key, value)
+    end
+end
+
+local function physicsCFrameMultiply(cf, multiply)
+    return CFrame.new(
+        cf.Position.X * multiply.X,
+        cf.Position.Y * multiply.Y,
+        cf.Position.Z * multiply.Z
+    ) * cf.Rotation
+end
+
+local function physicsVectorIsQuiet(vector, limit)
+    -- O limite pode ser um número único ou um Vector3 com tolerância por eixo.
+    -- A chamada do loop fornece Vector3, portanto comparar um número diretamente
+    -- com `limit` causava o erro: attempt to compare number <= Vector3.
+    local limitX, limitY, limitZ
+    if typeof(limit) == "Vector3" then
+        limitX, limitY, limitZ = limit.X, limit.Y, limit.Z
+    else
+        local scalarLimit = math.abs(tonumber(limit) or 0)
+        limitX, limitY, limitZ = scalarLimit, scalarLimit, scalarLimit
+    end
+
+    return math.abs(vector.X) <= limitX
+        and math.abs(vector.Y) <= limitY
+        and math.abs(vector.Z) <= limitZ
+end
+
+local BUTT_PHYSICS_NAMES = {
+    ["Left Butt Custom"] = true, ["Right Butt Custom"] = true,
+    ["Left Butt Overlay"] = true, ["Right Butt Overlay"] = true,
+    ["Femboy Left Butt Custom"] = true, ["Femboy Right Butt Custom"] = true,
+    ["Femboy Left Butt Overlay"] = true, ["Femboy Right Butt Overlay"] = true,
+    ["Trans Left Butt"] = true, ["Trans Right Butt"] = true,
+    ["Trans Left Butt Overlay"] = true, ["Trans Right Butt Overlay"] = true,
+}
+
+-- Normaliza os nomes dos meshes para uma identidade única de Physics.
+-- Os nomes visuais dos Instances não são alterados; somente a chave interna
+-- usada para selecionar perfil e pivô é padronizada.
+local PHYSICS_CANONICAL_NAMES = {
+    ["Trans Left Breast"] = "Left Breast Custom",
+    ["Trans Right Breast"] = "Right Breast Custom",
+    ["Trans NLBreast"] = "NLBreast Custom",
+    ["Trans NRBreast"] = "NRBreast Custom",
+    ["Trans Clothing Breast"] = "Clothing Breast Custom",
+}
+
+local function getCanonicalPhysicsName(part)
+    if not part then return nil end
+    return PHYSICS_CANONICAL_NAMES[part.Name] or part.Name
+end
+
+local function getPhysicsProfile(part)
+    local name = getCanonicalPhysicsName(part)
+    if name == "MeshGroup_C_Rod" or name == "MeshGroup_C_Sphere"
+        or name == "MeshGroup_C_Tip" then
+        return "groupC"
+    elseif name == "MeshGroup_C_Cruel" then
+        -- O Mesh Cruel conserva física individual; não participa da correção do Mesh C.
+        return "cruel"
+    elseif BUTT_PHYSICS_NAMES[name] then
+        return "butt"
+    elseif name == "NLBreast Custom" or name == "NRBreast Custom" then
+        return "breastNLNR"
+    elseif name == "Clothing Breast Custom" then
+        return "clothingBreast"
+    elseif name == "Left Breast Custom" or name == "Right Breast Custom" then
+        return "breast"
+    end
+    return nil
+end
+
+-- Um único offset por mesh lógico, compartilhado por Woman, Trans e Futanari.
+-- Coordenadas locais do Weld.Part0/Torso, em studs.
+local PHYSICS_PIVOT_OFFSETS = {
+    ["Left Breast Custom"] = Vector3.new(0, 0.7, -0.3),       -- Tih Left
+    ["Right Breast Custom"] = Vector3.new(0, 0.7, -0.3),      -- Tih Right
+}
+
+local function getIndividualPhysicsPivot(part)
+    local canonicalName = getCanonicalPhysicsName(part)
+    -- Breast Clothing tem escala variável. Usa o pivô superior calculado
+    -- pelo próprio construtor do mesh, quando disponível, em vez de um
+    -- deslocamento fixo que muda de posição conforme o Size/Scale.
+    if canonicalName == "Clothing Breast Custom" then
+        local topY = part:GetAttribute("PhysicsPivotTopY")
+        if typeof(topY) == "number" and topY == topY then
+            return Vector3.new(0, topY, 0)
+        end
+    elseif canonicalName == "NLBreast Custom" or canonicalName == "NRBreast Custom" then
+        -- NL/NR também precisam girar ao redor da região de conexão,
+        -- não do centro da peça. O pivô acompanha o Size atual do BasePart,
+        -- evitando deslocamento fixo quando o mesh muda de escala.
+        local topY = part:GetAttribute("PhysicsPivotTopY")
+        if typeof(topY) ~= "number" or topY ~= topY then
+            topY = part.Size.Y * 0.5
+        end
+        return Vector3.new(0, topY, 0)
+    end
+    local configured = PHYSICS_PIVOT_OFFSETS[canonicalName]
+    if typeof(configured) == "Vector3" then
+        return configured
+    end
+    return Vector3.zero
+end
+
+local function makePhysicsRecord(part)
+    if not PhysicsEnabled or not part or not part:IsA("BasePart") then return false end
+    if PhysicsCharacter and not part:IsDescendantOf(PhysicsCharacter) then return false end
+
+    local profile = getPhysicsProfile(part)
+    if not profile then return false end
+    if PhysicsRecords[part] then return true end
+
+    -- Os meshes R6 usam Weld (não Motor6D). O Weld já é criado antes
+    -- de o mesh ser parentado ao Character; a busca recursiva também
+    -- cobre variações em que a junta fique dentro de um filho.
+    local weld = part:FindFirstChildWhichIsA("Weld", true)
+        or part:FindFirstChildWhichIsA("Motor6D", true)
+    if not weld and PhysicsCharacter then
+        for _, joint in ipairs(PhysicsCharacter:GetDescendants()) do
+            if (joint:IsA("Weld") or joint:IsA("Motor6D")) and joint.Part1 == part then
+                weld = joint
+                break
+            end
+        end
+    end
+    if not weld or not weld.Part0 or not weld.Part1 then return false end
+    if weld.Part1 ~= part then return false end
+
+    local base = weld.Part0
+    local groupState
+    local sharedGroupName
+    if profile == "groupC" then
+        sharedGroupName = "MeshC"
+    elseif profile == "clothingBreast" or profile == "breastNLNR" then
+        sharedGroupName = "BreastClothing"
+    end
+    if sharedGroupName then
+        local groups = PhysicsGroupStates[base]
+        if not groups then
+            groups = {}
+            PhysicsGroupStates[base] = groups
+        end
+        groupState = groups[sharedGroupName]
+        if not groupState then
+            groupState = {
+                Spring = Spring.new(Vector3.zero),
+                OriginCFrame = base.CFrame,
+                -- Inicializado na criação do grupo: não depende de qual mesh
+                -- (Rod/Sphere/Tip) for registrado ou processado primeiro.
+                Pivot = sharedGroupName == "MeshC" and MESH_C_PHYSICS_PIVOT or nil,
+                LastLocalVelocity = nil,
+            }
+            groups[sharedGroupName] = groupState
+        end
+    end
+    local record = {
+        Part = part,
+        Base = base,
+        Weld = weld,
+        Spring = groupState and groupState.Spring or Spring.new(Vector3.new(0, 0, 0)),
+        SharedState = groupState,
+        CF = weld.C0,
+        CF1 = weld.C1,
+        LastAppliedC0 = weld.C0,
+        LastAppliedC1 = weld.C1,
+        OriginCFrame = base.CFrame,
+        Size = part.Size,
+        SpecialMesh = part:FindFirstChildOfClass("SpecialMesh"),
+        MeshScale = nil,
+        Scale = profile == "butt",
+        Profile = profile,
+        -- Cada mesh Woman possui seu próprio pivô configurável acima.
+        PivotOffset = getIndividualPhysicsPivot(part),
+    }
+    if record.SpecialMesh then
+        record.MeshScale = record.SpecialMesh.Scale
+    end
+    if groupState and sharedGroupName == "BreastClothing"
+        and getCanonicalPhysicsName(part) == "Clothing Breast Custom" then
+        -- Mantém a regra específica do conjunto Breast Clothing.
+        groupState.Pivot = record.CF.Position + Vector3.new(0, 0.3, 0.4)
+    end
+
+    if profile == "breast" or profile == "clothingBreast" or profile == "breastNLNR" or profile == "groupC" or profile == "cruel" then
+        record.Spring.Target = Vector3.new(5, 5, 5)
+        if profile == "groupC" then
+            record.Spring.Speed = 8
+            record.Spring.Damper = 0.55
+        elseif profile == "clothingBreast" or profile == "breastNLNR" then
+            record.Spring.Speed = 10
+            record.Spring.Damper = 0.2
+        else
+            record.Spring.Speed = 10
+            record.Spring.Damper = 0.2
+        end
+        record.PositionOffset = { X = "Y", Y = "Z", Z = "X" }
+        -- Ajuste de profundidade aplicado somente ao deslocamento dinâmico da Physics.
+        -- Não altera property.CF, Weld.C0 original nem a posição-base dos meshes.
+        -- O conjunto compartilhado usa apenas rotação dinâmica; o deslocamento
+        -- de profundidade é controlado pelo pivô de conexão, não por C0/Position.
+        -- Valores idênticos evitam que pairs() escolha um driver diferente por frame.
+        record.Position = { X = 0, Y = 0, Z = 0 }
+        if profile == "breastNLNR" then
+            -- NL/NR possuem o C0 orientado aproximadamente 180 graus no eixo X.
+            -- O eixo Z local fica quase horizontal; portanto, mapear a velocidade
+            -- vertical para Rotation.Z produz balanço lateral. A velocidade Y do
+            -- Spring deve alimentar Rotation.X para gerar o arco vertical.
+            record.RotationOffset = { X = "Y", Y = "Z", Z = "X" }
+        elseif profile == "clothingBreast" then
+            -- Compartilha o mesmo mapeamento vertical de NL/NR, pois os três
+            -- meshes pertencem ao conjunto Breast Clothing.
+            record.RotationOffset = { X = "Y", Y = "Z", Z = "X" }
+        elseif profile == "groupC" then
+            -- Rod, Sphere e Tip: correção vertical aplicada ao mesmo transform
+            -- compartilhado, para os três meshes moverem juntos.
+            record.RotationOffset = { X = "Y", Y = "Z", Z = "X" }
+        else
+            -- NL/NR e Cruel mantêm seus mapeamentos já existentes.
+            record.RotationOffset = { X = "Y", Y = "Z", Z = "X" }
+        end
+        -- Um único perfil angular para os três membros do conjunto.
+        record.Rotation = { X = 5, Y = -5, Z = -5 }
+    elseif profile == "breastUV" then
+        record.Spring.Target = Vector3.new(3.2, 3.2, 3.2)
+        record.Spring.Speed = 7.5
+        record.Spring.Damper = 0.35
+        record.PositionOffset = { X = "Y", Y = "Z", Z = "X" }
+        record.Position = { X = 0, Y = 0, Z = 0 }
+        record.RotationOffset = { X = "Y", Y = "Z", Z = "Z" }
+        record.Rotation = { X = 5, Y = -5, Z = 5 }
+    else
+        record.Spring.Target = Vector3.new(5, 5, 5)
+        record.Spring.Speed = 15
+        record.Spring.Damper = 0.065
+        record.PositionOffset = { X = "X", Y = "Y", Z = "Z" }
+        record.Position = { X = 0.5 / 100, Y = 0.5 / 95, Z = 0.5 / 100 }
+        record.RotationOffset = { X = "Z", Y = "Y", Z = "X" }
+        record.Rotation = { X = 2.5, Y = -5, Z = -2 }
+    end
+
+    PhysicsRecords[part] = record
+    return true
+end
+
+-- Também pode ser chamado diretamente pelos criadores de mesh após o Parent.
+local function registerPhysicsMesh(part)
+    if not part or not part:IsA("BasePart") then return false end
+    -- Ignore imediatamente peças que não participam da física. Isso evita
+    -- criar milhares de tasks.defer durante a varredura do Character.
+    if not getPhysicsProfile(part) then return false end
+    if makePhysicsRecord(part) then return true end
+    -- Algumas rotinas parentam o Part antes de concluir a criação do Weld.
+    task.defer(function()
+        if PhysicsEnabled and part.Parent and PhysicsCharacter
+            and part:IsDescendantOf(PhysicsCharacter) then
+            makePhysicsRecord(part)
+        end
+    end)
+    return false
+end
+
+local function restorePhysicsRecord(record)
+    local part, weld = record.Part, record.Weld
+    if weld and weld.Parent then
+        weld.C0 = record.CF
+        weld.C1 = record.CF1
+    end
+    if part and part.Parent then
+        part.Size = record.Size
+        if record.SpecialMesh and record.SpecialMesh.Parent then
+            record.SpecialMesh.Scale = record.MeshScale
+        end
+    end
+end
+
+local function scanPhysicsCharacter(character)
+    if not character then return end
+    for _, descendant in ipairs(character:GetDescendants()) do
+        if descendant:IsA("BasePart") then
+            registerPhysicsMesh(descendant)
+        end
+    end
+end
+
+local function setPhysicsEnabled(value)
+    PhysicsEnabled = value and true or false
+    if not PhysicsEnabled then
+        for part, record in pairs(PhysicsRecords) do
+            restorePhysicsRecord(record)
+            PhysicsRecords[part] = nil
+        end
+    else
+        scanPhysicsCharacter(PhysicsCharacter)
+    end
+end
+
+local function watchPhysicsCharacter(character)
+    if PhysicsChildConnection then
+        PhysicsChildConnection:Disconnect()
+        PhysicsChildConnection = nil
+    end
+    if PhysicsRemovedConnection then
+        PhysicsRemovedConnection:Disconnect()
+        PhysicsRemovedConnection = nil
+    end
+    for part, record in pairs(PhysicsRecords) do
+        restorePhysicsRecord(record)
+        PhysicsRecords[part] = nil
+    end
+    PhysicsCharacter = character
+    PhysicsGroupStates = setmetatable({}, { __mode = "k" })
+    if not character then return end
+
+    -- DescendantAdded, em vez de apenas ChildAdded, cobre meshes inseridos
+    -- em pastas/modelos e mudanças na estrutura do Character.
+    PhysicsChildConnection = character.DescendantAdded:Connect(function(descendant)
+        if descendant:IsA("BasePart") and getPhysicsProfile(descendant) then
+            registerPhysicsMesh(descendant)
+        end
+    end)
+    PhysicsRemovedConnection = character.DescendantRemoving:Connect(function(descendant)
+        local record = PhysicsRecords[descendant]
+        if record then
+            restorePhysicsRecord(record)
+            PhysicsRecords[descendant] = nil
+        end
+    end)
+    scanPhysicsCharacter(character)
+end
+
+local physicsCharacterConnection = LocalPlayer.CharacterAdded:Connect(watchPhysicsCharacter)
+if LocalPlayer.Character then
+    watchPhysicsCharacter(LocalPlayer.Character)
+end
+
+RunService.Stepped:Connect(function(_, deltaTime)
+    if not PhysicsEnabled then return end
+    local character = PhysicsCharacter
+    if not character or not character.Parent then return end
+
+    -- A física do personagem local não pode depender de WorldToScreenPoint:
+    -- em primeira pessoa o Torso pode ficar fora do enquadramento e bloquear
+    -- completamente a atualização dos meshes. O OG usa esse filtro para
+    -- otimizar personagens distantes; aqui processamos o personagem local.
+    local dt = math.max(tonumber(deltaTime) or 0, 1 / 240)
+    -- Os meshes C/Cruel são partes visuais de um único conjunto: um único
+    -- cálculo de Spring por frame é reutilizado por todos os Welds do grupo.
+    local groupTransformByState = {}
+    for part, property in pairs(PhysicsRecords) do
+        local weld = property.Weld
+        local base = property.Base
+        if not part.Parent or not weld or not weld.Parent or not base or not base.Parent then
+            PhysicsRecords[part] = nil
+            continue
+        end
+
+        -- Se o sistema de escala/roupa alterou a junta fora da física,
+        -- adota o novo C0/C1 como pose neutra, sem acumular deslocamento.
+        if weld.C0 ~= property.LastAppliedC0 or weld.C1 ~= property.LastAppliedC1 then
+            property.CF = weld.C0
+            property.CF1 = weld.C1
+            property.Size = part.Size
+            if property.SpecialMesh and property.SpecialMesh.Parent then
+                property.MeshScale = property.SpecialMesh.Scale
+            end
+            if property.Profile == "clothingBreast" then
+                local topY = part:GetAttribute("PhysicsPivotTopY")
+                if typeof(topY) == "number" and topY == topY then
+                    property.PivotOffset = Vector3.new(0, topY, 0)
+                end
+            end
+        end
+
+        local currentCFrame = base.CFrame
+        local sharedState = property.SharedState
+        if sharedState and groupTransformByState[sharedState] ~= nil then
+            -- Um único delta em espaço do Part0/Torso é aplicado a todos os
+            -- membros, preservando os offsets relativos de cada Weld.
+            local sharedPivot = sharedState.Pivot or property.CF.Position
+            weld.C0 = CFrame.new(sharedPivot)
+                * groupTransformByState[sharedState]
+                * CFrame.new(-sharedPivot)
+                * property.CF
+            property.LastAppliedC0 = weld.C0
+            property.LastAppliedC1 = weld.C1
+            property.OriginCFrame = currentCFrame
+            continue
+        end
+        do
+            local originCFrame = (sharedState and sharedState.OriginCFrame) or property.OriginCFrame
+            local positionDistance = originCFrame.Position - currentCFrame.Position
+            local lookDistance = originCFrame.LookVector - currentCFrame.LookVector
+            local lookAxis = Vector3.new(lookDistance.X, lookDistance.Y, 0)
+
+            local spring = property.Spring
+            -- Teleporte/morph: descarta deltas extremos e reinicia a referência.
+            if positionDistance.Magnitude > 12 or lookAxis.Magnitude > 1.5 then
+                spring.Velocity = Vector3.zero
+                property.OriginCFrame = currentCFrame
+                if sharedState then
+                    sharedState.OriginCFrame = currentCFrame
+                    sharedState.LastLocalVelocity = base.CFrame:VectorToObjectSpace(base.AssemblyLinearVelocity)
+                end
+                weld.C0 = property.CF
+                property.LastAppliedC0 = weld.C0
+                if sharedState then
+                    groupTransformByState[sharedState] = CFrame.identity
+                end
+                continue
+            end
+            spring:TimeSkip(dt)
+
+            -- O delta de CFrame sozinho quase não representa o salto: em R6,
+            -- parte da subida/queda vem da velocidade da assembly. Convertemos
+            -- a velocidade do Torso para espaço local e usamos sua variação
+            -- vertical como impulso adicional, limitado para evitar trancos.
+            local motionInput = base.CFrame:VectorToObjectSpace(positionDistance + lookAxis)
+            if sharedState then
+                local localVelocity = base.CFrame:VectorToObjectSpace(base.AssemblyLinearVelocity)
+                local previousVelocity = sharedState.LastLocalVelocity
+                if previousVelocity then
+                    local verticalDelta = localVelocity.Y - previousVelocity.Y
+                    motionInput += Vector3.new(0, math.clamp(verticalDelta * 0.01, -0.6, 0.6), 0)
+                end
+                sharedState.LastLocalVelocity = localVelocity
+            end
+            spring:Impulse(motionInput)
+
+            local velocity = spring.Velocity
+            if not physicsVectorIsQuiet(velocity, Vector3.new(0.0015, 0.0015, 0.0015)) then
+                local po, ro = property.PositionOffset, property.RotationOffset
+                local pp, rp = property.Position, property.Rotation
+                local vx, vy, vz = velocity.X, velocity.Y, velocity.Z
+                local positionX = pp.X * (po.X == "X" and vx or po.X == "Y" and vy or vz) * PositionPhysicsMultiply
+                local positionY = pp.Y * (po.Y == "X" and vx or po.Y == "Y" and vy or vz) * PositionPhysicsMultiply
+                local positionZ = pp.Z * (po.Z == "X" and vx or po.Z == "Y" and vy or vz) * PositionPhysicsMultiply
+                -- O jitter aleatório original criava Random.new() três vezes por peça
+                -- a cada frame; um fator constante mantém a intensidade sem esse custo.
+                local rotationX = math.rad(rp.X * (ro.X == "X" and vx or ro.X == "Y" and vy or vz) * 1.005) * RotationPhysicsMultiply
+                local rotationY = math.rad(rp.Y * (ro.Y == "X" and vx or ro.Y == "Y" and vy or vz) * 1.005) * RotationPhysicsMultiply
+                local rotationZ = math.rad(rp.Z * (ro.Z == "X" and vx or ro.Z == "Y" and vy or vz) * 1.005) * RotationPhysicsMultiply
+
+                local scaleVector = Vector3.new(1, 1, 1)
+                if property.Scale then
+                    scaleVector = Vector3.new(
+                        math.clamp(1 + rotationX / 4, 0.8, 1.1),
+                        math.clamp(1 + rotationY / 4, 0.8, 1.1),
+                        math.clamp(1 + rotationZ / 4, 0.8, 1.1)
+                    )
+                    if property.SpecialMesh and property.SpecialMesh.Parent then
+                        local meshScale = property.MeshScale
+                        property.SpecialMesh.Scale = Vector3.new(
+                            meshScale.X * scaleVector.X,
+                            meshScale.Y * scaleVector.Y,
+                            meshScale.Z * scaleVector.Z
+                        )
+                    else
+                        local baseSize = property.Size
+                        part.Size = Vector3.new(
+                            baseSize.X * scaleVector.X,
+                            baseSize.Y * scaleVector.Y,
+                            baseSize.Z * scaleVector.Z
+                        )
+                    end
+                end
+
+                local physicsTransform = physicsCFrameMultiply(
+                    CFrame.new(positionX, positionY, positionZ),
+                    { X = scaleVector.X, Y = scaleVector.Y, Z = scaleVector.Z }
+                ) * CFrame.Angles(rotationX, rotationY, -rotationZ)
+
+                -- A transformação é aplicada ao redor do topo do mesh (ponto
+                -- de conexão com o Torso), e não ao centro da peça. Para NL/NR,
+                -- PivotOffset permanece zero e o comportamento anterior é mantido.
+                local pivot = property.PivotOffset or Vector3.zero
+                if sharedState then
+                    groupTransformByState[sharedState] = physicsTransform
+                    local sharedPivot = sharedState.Pivot or property.CF.Position
+                    weld.C0 = CFrame.new(sharedPivot)
+                        * physicsTransform
+                        * CFrame.new(-sharedPivot)
+                        * property.CF
+                else
+                    weld.C0 = property.CF
+                        * CFrame.new(pivot)
+                        * physicsTransform
+                        * CFrame.new(-pivot)
+                end
+                property.LastAppliedC0 = weld.C0
+                property.LastAppliedC1 = weld.C1
+            else
+                -- Quando a velocidade do Spring cai abaixo do limite, o OG
+                -- interrompe o cálculo. Aqui também removemos o último offset
+                -- aplicado para o mesh não ficar preso numa pose inclinada.
+                weld.C0 = property.CF
+                weld.C1 = property.CF1
+                if sharedState then
+                    groupTransformByState[sharedState] = CFrame.identity
+                end
+                property.LastAppliedC0 = weld.C0
+                property.LastAppliedC1 = weld.C1
+                if property.Scale then
+                    if property.SpecialMesh and property.SpecialMesh.Parent then
+                        property.SpecialMesh.Scale = property.MeshScale
+                    else
+                        part.Size = property.Size
+                    end
+                end
+            end
+        end
+
+        -- Atualiza a referência a cada frame; a física continua ativa
+        -- independentemente da posição da câmera ou do modo de visão.
+        property.OriginCFrame = currentCFrame
+        if property.SharedState then
+            property.SharedState.OriginCFrame = currentCFrame
+        end
+    end
+end)
+
+
 local WomanEnabled  = false
 local MaleEnabled   = false
 local FemboyEnabled = false
@@ -259,6 +909,15 @@ end
 local function loadMeshsScript(targetPlayer, setterRegistry)
     local LP = targetPlayer or LocalPlayer
     local Character = LP.Character or LP.CharacterAdded:Wait()
+    -- O gerenciador global precisa acompanhar explicitamente o personagem local
+    -- que recebe os meshes Woman; não depender somente do CharacterAdded inicial.
+    if LP == LocalPlayer then
+        if PhysicsCharacter ~= Character then
+            watchPhysicsCharacter(Character)
+        else
+            scanPhysicsCharacter(Character)
+        end
+    end
     local Humanoid = Character:WaitForChild("Humanoid", 5)
     if not Humanoid then return end
     if Humanoid.RigType ~= Enum.HumanoidRigType.R6 then return end
@@ -389,7 +1048,11 @@ local function loadMeshsScript(targetPlayer, setterRegistry)
                 if not isLeg then pivotCompY = -(fy - 1) * nativeH / 2
                 else pivotCompY = (fy - 1) * nativeH / 2 end
             end
+            if name == "Left Breast Custom" or name == "Right Breast Custom" then
+                entry.part:SetAttribute("PhysicsPivotTopY", nativeH and (nativeH * fy / 2 + entry.sm.Offset.Y) or nil)
+            end
             entry.weld.C0 = adjustOffset(offset, fx, fz, pivotCompY)
+            registerPhysicsMesh(entry.part)
             killShadow(entry.part)
             return entry.part
         end
@@ -420,6 +1083,9 @@ local function loadMeshsScript(targetPlayer, setterRegistry)
         sm.Parent = part
 
         local nativeH = measureMeshHeight(meshUrl)
+        if name == "Left Breast Custom" or name == "Right Breast Custom" then
+            part:SetAttribute("PhysicsPivotTopY", nativeH and (nativeH * fy / 2 + sm.Offset.Y) or nil)
+        end
         local pivotCompY = 0
         if nativeH then
             if not isLeg then pivotCompY = -(fy - 1) * nativeH / 2
@@ -435,6 +1101,7 @@ local function loadMeshsScript(targetPlayer, setterRegistry)
         weld.Parent = part
 
         part.Parent = Character
+        registerPhysicsMesh(part)
         parentPart.Transparency = 1
         parentPart.LocalTransparencyModifier = 1
 
@@ -544,6 +1211,9 @@ local function loadMeshsScript(targetPlayer, setterRegistry)
                 local fy = data.scale.Y * scaleMul
                 local fz = data.scale.Z * scaleMul
                 entry.sm.Scale = Vector3.new(fx, fy, fz)
+                if data.name == "Clothing Breast Custom" then
+                    entry.part:SetAttribute("PhysicsPivotTopY", refNativeH and (refNativeH * fy / 2 + entry.sm.Offset.Y) or nil)
+                end
                 if data.textureType == "shirt" and shirtTex then
                     pcall(function() entry.sm.TextureId = shirtTex; entry.part.Transparency = 0.011 end)
                 end
@@ -580,6 +1250,9 @@ local function loadMeshsScript(targetPlayer, setterRegistry)
             sm.MeshId = meshUrl
             sm.Scale = Vector3.new(fx, fy, fz)
             sm.Parent = part
+            if data.name == "Clothing Breast Custom" then
+                part:SetAttribute("PhysicsPivotTopY", refNativeH and (refNativeH * fy / 2 + sm.Offset.Y) or nil)
+            end
 
             if data.textureType == "shirt" and shirtTex then
                 pcall(function() sm.TextureId = shirtTex; part.Transparency = 0.011 end)
@@ -601,6 +1274,7 @@ local function loadMeshsScript(targetPlayer, setterRegistry)
             weld.C0 = adjustedOffset
             weld.Parent = part
             part.Parent = Character
+        registerPhysicsMesh(part)
 
             killShadow(part)
 
@@ -690,6 +1364,7 @@ local function loadMeshsScript(targetPlayer, setterRegistry)
         weld.C0 = adjustedOffset; weld.C1 = CFrame.new()
         weld.Parent = mp
         mp.Parent = Character
+        registerPhysicsMesh(mp)
 
         killShadow(mp)
 
@@ -738,8 +1413,18 @@ local function loadMeshsScript(targetPlayer, setterRegistry)
     end
 
     local function refreshClothing()
+        -- Em respawn, o script pode montar Torso Custom antes de o Shirt
+        -- chegar ao Character. Quando a roupa carrega, remove o mesh-base
+        -- para não ficar sobreposto ao Torso Overlay da Clothing.
+        local shirtTex = clothes and getActiveShirtTexture()
+        if shirtTex then
+            removeSpecialMesh("Torso Custom")
+        end
+
         removeOverlays()
-        if clothes then createOverlays() end
+        if clothes then
+            createOverlays()
+        end
     end
 
     local function setClothes(value)
@@ -946,6 +1631,7 @@ local function loadMaleScript(targetPlayer, setterRegistry)
         weld.C0 = finalOffset; weld.C1 = CFrame.new()
         weld.Parent = part
         part.Parent = Character
+        registerPhysicsMesh(part)
         killShadow(part)
         data.parent.Transparency = 1
         data.parent.LocalTransparencyModifier = 1
@@ -984,6 +1670,7 @@ local function loadMaleScript(targetPlayer, setterRegistry)
         weld.C0 = baseOffset; weld.C1 = CFrame.new()
         weld.Parent = part
         part.Parent = Character
+        registerPhysicsMesh(part)
         killShadow(part)
         return part
     end
@@ -1178,6 +1865,7 @@ local function loadFemboyScript(targetPlayer, setterRegistry)
         weld.C0 = finalOffset; weld.C1 = CFrame.new()
         weld.Parent = part
         part.Parent = Character
+        registerPhysicsMesh(part)
         killShadow(part)
         data.parent.Transparency = 1
         data.parent.LocalTransparencyModifier = 1
@@ -1216,6 +1904,7 @@ local function loadFemboyScript(targetPlayer, setterRegistry)
         weld.C0 = baseOffset; weld.C1 = CFrame.new()
         weld.Parent = part
         part.Parent = Character
+        registerPhysicsMesh(part)
         killShadow(part)
         return part
     end
@@ -1486,6 +2175,7 @@ local function loadTransScript(targetPlayer, setterRegistry)
         weld.C0 = adjustedOffset; weld.C1 = CFrame.new()
         weld.Parent = part
         part.Parent = Character
+        registerPhysicsMesh(part)
         killShadow(part)
         data.parent.Transparency = 1
         data.parent.LocalTransparencyModifier = 1
@@ -1524,6 +2214,7 @@ local function loadTransScript(targetPlayer, setterRegistry)
         weld.C0 = baseOffset; weld.C1 = CFrame.new()
         weld.Parent = part
         part.Parent = Character
+        registerPhysicsMesh(part)
         killShadow(part)
         return part
     end
@@ -1766,6 +2457,7 @@ local function loadCruelScript(targetPlayer, setterRegistry)
                 weld.C0 = CFrame.new(novoOff) * CRUEL_ROT
                 weld.C1 = CFrame.new()
                 weld.Parent = part
+                if LP == LocalPlayer then registerPhysicsMesh(part) end
                 table.insert(currentParts, part)
             end
         else
@@ -1796,6 +2488,7 @@ local function loadCruelScript(targetPlayer, setterRegistry)
                     weld.C0 = CFrame.new(novoOff) * p.rot
                     weld.C1 = CFrame.new()
                     weld.Parent = part
+                    if LP == LocalPlayer then registerPhysicsMesh(part) end
                     table.insert(currentParts, part)
                 end
             end
@@ -2231,7 +2924,7 @@ local function applyMeshesToPlayer(plr)
     if othersApplying[plr] then return end
     othersApplying[plr] = true
 
-    local ok, err = pcall(function()
+    pcall(function()
         local char = plr.Character
         if not char then return end
         local humanoid = char:FindFirstChildOfClass("Humanoid")
@@ -2298,9 +2991,6 @@ local function applyMeshesToPlayer(plr)
     end)
 
     othersApplying[plr] = false
-    if not ok and err then
-        warn("[Others] erro ao aplicar em " .. tostring(plr) .. ": " .. tostring(err))
-    end
 end
 
 local applyAllDebounce = nil
@@ -2484,6 +3174,499 @@ CharacterTab.AddToggle("Clothing", true, function(Value)
     updateClothesOnAllOthers(Value)
 end)
 
+CharacterTab.AddToggle("Physics", false, function(Value)
+    setPhysicsEnabled(Value)
+end)
+
+
+CharacterTab.AddSlider("Physics Rotation", 0, 100, 40, function(value)
+    RotationPhysicsMultiply = value / 10
+end)
+
+-- =============== TAIL PHYSICS (otimizado) ===============
+
+local DEFAULT_LINEARAMP  = Vector3.new(6.4, 2.5333333, 6.4)
+local DEFAULT_ANGULARAMP = Vector3.new(0, 18, 0)
+
+local config = {
+    stiffness = 96,
+    damping = 9,
+    linearamp = DEFAULT_LINEARAMP,
+    angularamp = DEFAULT_ANGULARAMP,
+    wagenabled = true,
+    wagdrop = 0.2,
+    wagsway = 0.4,
+    wagroll = 0.5,
+    wagblendin = 0.008,
+    wagblendout = 0.02,
+    wagspeed = 1,
+    timescale = 1,
+    windenabled = false,
+    gravityenabled = false,
+    customwind = Vector3.zero,
+    customforce = Vector3.zero,
+    maxdistance = 900,
+    maxtails = 5,
+    movethreshold = 15,
+    includednames = {},
+}
+
+local RunService = game:GetService("RunService")
+local Players = game:GetService("Players")
+local LocalPlayer = Players.LocalPlayer
+local cam = workspace.CurrentCamera
+
+local sin, cos = math.sin, math.cos
+local min, max = math.min, math.max
+local insert, find, remove, sort = table.insert, table.find, table.remove, table.sort
+
+local TIMESTEP = 1 / 120
+local INV_TIMESTEP = 120
+
+-- Constantes locais (evita property access do Vector3.zero / CFrame.identity)
+local ZERO = Vector3.new(0, 0, 0)
+local IDENTITY = CFrame.new()
+
+-- Cache de GetScale por personagem (weak keys = auto cleanup)
+local scaleCache = setmetatable({}, { __mode = "k" })
+local function getCharScale(c)
+    local s = scaleCache[c]
+    if s == nil then
+        s = c:GetScale()
+        scaleCache[c] = s
+    end
+    return s
+end
+
+local tails = {}
+local tracked = {}
+local wagTime = 0
+local windTime = 0
+local accum = 0
+
+local windDir = ZERO
+local windAlpha = 0
+local windAlpha04 = 0
+local windAlpha006 = 0
+local hasWind = false
+
+local gravForce = ZERO
+local linearForce = ZERO
+local hasLinear = false
+
+local character = nil
+local connections = {}
+local characterCleanup = {}
+local running = false
+
+local function springCalc(pos, vel, stiff, damp)
+    local accel = stiff * pos + damp * vel
+    local newVel = vel - accel * TIMESTEP
+    return pos + newVel * TIMESTEP, newVel
+end
+
+local function vecToAngles(v)
+    return CFrame.fromEulerAngles(v.X, v.Y, v.Z)
+end
+
+local function lerp(a, b, t)
+    return a + (b - a) * t
+end
+
+local function updateWind()
+    local wf = config.windenabled and (workspace.GlobalWind + config.customwind) or config.customwind
+    if wf.Magnitude > 0 then
+        windDir = wf.Unit
+    else
+        windDir = ZERO
+    end
+    windAlpha = wf.Magnitude * 0.5
+    windAlpha04 = windAlpha * 0.4
+    windAlpha006 = windAlpha * windAlpha * 0.06
+    hasWind = windAlpha > 0
+end
+
+local function updateLinear()
+    linearForce = config.gravityenabled and (gravForce + config.customforce) or config.customforce
+    hasLinear = linearForce.Magnitude > 0
+end
+
+local function updateGravity()
+    gravForce = Vector3.new(0, max((196.2 - workspace.Gravity) * 0.004, -1))
+    updateLinear()
+end
+
+local function getWagOffset(tail)
+    local blend = tail.wagblend
+    if tail.angvel.Magnitude > 0.3 then
+        blend = blend < 0.01 and 0 or blend * (1 - config.wagblendout)
+    else
+        blend = blend > 0.99 and 1 or lerp(blend, 1, config.wagblendin)
+    end
+    tail.wagblend = blend
+    if blend <= 0 then
+        return ZERO
+    end
+    local wt = wagTime + tail.seed
+    local ft = wt + sin(wt) * sin(wt * 0.22727272727272727) * 0.9
+    return Vector3.new(
+        (sin(ft * 2) + 0.8) * config.wagdrop * blend,
+        cos(ft) * config.wagsway * blend,
+        sin(ft) * -config.wagroll * blend
+    )
+end
+
+local function updateInterp(tail, alpha)
+    local scale = tail.invscale * getCharScale(tail.char)
+    local cf = tail.prevweld:Lerp(tail.curweld, alpha)
+    if config.wagenabled then
+        cf = cf * (cf:ToObjectSpace(tail.pivot * vecToAngles(getWagOffset(tail)) * tail.invpivot)):Inverse()
+    end
+    tail.weld.C0 = cf.Rotation + cf.Position * scale
+end
+
+local function resetTail(tail)
+    tail.prevroot = tail.root.CFrame
+    tail.prevdelta = IDENTITY
+    tail.prevweld = tail.origcf
+    tail.curweld = tail.origcf
+    tail.angle = ZERO
+    tail.angvel = ZERO
+    tail.wagblend = 0
+    tail.rendering = true
+end
+
+local function restoreTail(tail)
+    tail.rendering = false
+    local scale = tail.invscale * getCharScale(tail.char)
+    tail.weld.C0 = tail.origcf.Rotation + tail.origcf.Position * scale
+end
+
+local function updateTail(tail, doWeld, alpha)
+    local rootcf = tail.root.CFrame
+    local delta = tail.prevroot:ToObjectSpace(rootcf)
+    if delta.Position.Magnitude > config.movethreshold then
+        delta = delta.Rotation
+    end
+    local accel = tail.prevdelta:ToObjectSpace(delta)
+    local force = accel.Position * config.linearamp
+    if hasWind then
+        local s4 = sin(windTime * 4)
+        local unstable = sin(windTime * 2 * s4) * windAlpha04
+        local stable = sin(windTime * 2) * s4
+        local wf = windDir * windAlpha006 * (1 + (stable + unstable) * 0.4)
+        force -= rootcf:VectorToObjectSpace(wf)
+    end
+    if hasLinear then
+        force -= rootcf:VectorToObjectSpace(linearForce)
+    end
+    local pivot = tail.pivot
+    local disp = pivot.Position - tail.prevweld.Position
+    local torque = disp:Cross(force)
+    local x, y, z = accel:ToEulerAnglesXYZ()
+    local angaccel = Vector3.new(x, y, z) * config.angularamp
+    local newangle, newangvel = springCalc(tail.angle, tail.angvel, config.stiffness, config.damping)
+    tail.angle = newangle
+    local scale = tail.invscale * getCharScale(tail.char)
+    tail.angvel = newangvel + torque / scale - angaccel
+    local newcur = pivot * vecToAngles(newangle) * tail.invpivot
+    local newprev = tail.curweld
+    if doWeld then
+        local cf = newprev:Lerp(newcur, alpha)
+        if config.wagenabled then
+            cf = cf * (cf:ToObjectSpace(pivot * vecToAngles(getWagOffset(tail)) * tail.invpivot)):Inverse()
+        end
+        tail.weld.C0 = cf.Rotation + cf.Position * scale
+    end
+    tail.prevroot = rootcf
+    tail.prevdelta = delta
+    tail.prevweld = newprev
+    tail.curweld = newcur
+end
+
+local function getPivot(root)
+    local waistrig = root:FindFirstChild("WaistRigAttachment")
+    if waistrig and waistrig:IsA("Attachment") then
+        return waistrig.CFrame * CFrame.new(0, 0, root.Size.Z * 0.5)
+    end
+    local waistback = root:FindFirstChild("WaistBackAttachment")
+    if waistback and waistback:IsA("Attachment") then
+        return waistback.CFrame * CFrame.new(0, 0.3, 0)
+    end
+    return nil
+end
+
+local function nameToSeed(name)
+    local seed = 0
+    for i = 1, #name do
+        seed += string.byte(name, i) ^ 2
+    end
+    return seed
+end
+
+local function removeTail(tail)
+    local idx = find(tails, tail)
+    if idx then
+        remove(tails, idx)
+    end
+end
+
+local function setupWeld(characterModel, weld, tailPart, customPivot)
+    local flipped = false
+    local root = weld.Part0
+    if not root then return end
+    if root == tailPart then
+        root = weld.Part1
+        if not root then return end
+        flipped = true
+    end
+    local pivot
+    if customPivot then
+        pivot = typeof(customPivot) == "CFrame" and customPivot or customPivot.CFrame
+    else
+        pivot = getPivot(root)
+    end
+    if not pivot then return end
+    local origcf
+    if flipped then
+        origcf = weld.C1 * weld.C0:Inverse()
+        weld.Part0, weld.Part1 = root, tailPart
+    else
+        origcf = weld.C0 * weld.C1:Inverse()
+    end
+    weld.C0 = origcf
+    weld.C1 = IDENTITY
+    local localPivot = origcf:ToObjectSpace(CFrame.new(pivot.Position))
+    local seed = nameToSeed(characterModel.Name)
+    local plr = Players:GetPlayerFromCharacter(characterModel)
+    if plr then
+        seed += plr.UserId
+    end
+    local tail = {
+        root = root,
+        prevroot = root.CFrame,
+        prevdelta = IDENTITY,
+        weld = weld,
+        origcf = origcf,
+        prevweld = origcf,
+        curweld = origcf,
+        angle = ZERO,
+        angvel = ZERO,
+        wagblend = 0,
+        seed = seed,
+        pivot = origcf * localPivot,
+        invpivot = localPivot:Inverse(),
+        char = characterModel,
+        invscale = 1 / characterModel:GetScale(),
+        dist = 0,
+        rendering = false,
+    }
+    insert(tails, tail)
+    local ancConn
+    ancConn = weld.AncestryChanged:Connect(function()
+        if not weld.Parent then
+            removeTail(tail)
+            ancConn:Disconnect()
+        end
+    end)
+end
+
+local function setupAccessory(characterModel, accessory)
+    local handle = accessory:FindFirstChild("Handle")
+    if not handle or not handle:IsA("BasePart") then
+        accessory.ChildAdded:Once(function()
+            setupAccessory(characterModel, accessory)
+        end)
+        return
+    end
+    local weld = handle:FindFirstChild("AccessoryWeld")
+    if weld and weld:IsA("Weld") then
+        setupWeld(characterModel, weld, handle, nil)
+    end
+end
+
+local function isTail(accessory)
+    local acctype = accessory.AccessoryType
+    local accname = accessory.Name:lower()
+    if acctype == Enum.AccessoryType.Back or acctype == Enum.AccessoryType.Waist then
+        if accname:find("tail", 1, true) then
+            return true
+        end
+        for i = 1, #config.includednames do
+            if accessory.Name == config.includednames[i] then
+                return true
+            end
+        end
+    end
+    return false
+end
+
+local function setupChar(characterModel)
+    if tracked[characterModel] then return end
+    tracked[characterModel] = true
+
+    local childConn = characterModel.ChildAdded:Connect(function(child)
+        if child:IsA("Accessory") and isTail(child) then
+            setupAccessory(characterModel, child)
+        end
+    end)
+
+    for _, child in characterModel:GetChildren() do
+        if child:IsA("Accessory") and isTail(child) then
+            setupAccessory(characterModel, child)
+        end
+    end
+
+    local parentConn
+    parentConn = characterModel:GetPropertyChangedSignal("Parent"):Connect(function()
+        if not characterModel.Parent then
+            tracked[characterModel] = nil
+            childConn:Disconnect()
+            parentConn:Disconnect()
+        end
+    end)
+
+    insert(characterCleanup, function()
+        childConn:Disconnect()
+        parentConn:Disconnect()
+    end)
+end
+
+local function sortByDist(a, b)
+    return a.dist < b.dist
+end
+
+local function onPreRender(dt)
+    if #tails == 0 then return end
+
+    dt = min(dt, 0.1) * config.timescale
+    wagTime += dt * config.wagspeed
+    windTime += dt
+    accum += dt
+    local steps = 0
+    while accum >= TIMESTEP do
+        accum -= TIMESTEP
+        steps += 1
+    end
+
+    local campos = cam.CFrame.Position
+    local rendering = {}
+    local renderingCount = 0
+
+    for _, tail in tails do
+        local dist = (tail.root.CFrame.Position - campos).Magnitude
+        if dist <= config.maxdistance then
+            tail.dist = dist
+            renderingCount += 1
+            rendering[renderingCount] = tail
+        elseif tail.rendering then
+            restoreTail(tail)
+        end
+    end
+
+    if renderingCount == 0 then return end
+    if renderingCount > 1 then
+        sort(rendering, sortByDist)
+    end
+
+    local interp = steps == 0
+    local alpha = accum * INV_TIMESTEP
+    local updated = 0
+
+    for i = 1, renderingCount do
+        local tail = rendering[i]
+        if updated >= config.maxtails then
+            if tail.rendering then
+                restoreTail(tail)
+            end
+            continue
+        end
+        if interp then
+            if tail.rendering then
+                updateInterp(tail, alpha)
+            end
+        else
+            if not tail.rendering then
+                resetTail(tail)
+            end
+            for j = 1, steps do
+                updateTail(tail, j == steps, alpha)
+            end
+        end
+        updated += 1
+    end
+end
+
+local function start()
+    if running then return end
+    running = true
+
+    character = LocalPlayer.Character or LocalPlayer.CharacterAdded:Wait()
+
+    updateWind()
+    updateGravity()
+
+    insert(connections, workspace:GetPropertyChangedSignal("GlobalWind"):Connect(updateWind))
+    insert(connections, workspace:GetPropertyChangedSignal("Gravity"):Connect(updateGravity))
+
+    setupChar(character)
+
+    insert(connections, LocalPlayer.CharacterAdded:Connect(function(newChar)
+        for _, fn in characterCleanup do fn() end
+        characterCleanup = {}
+
+        character = newChar
+        tails = {}
+        tracked = {}
+        wagTime = 0
+        windTime = 0
+        accum = 0
+        task.wait(0.5)
+        if running then
+            setupChar(newChar)
+        end
+    end))
+
+    insert(connections, RunService.PreRender:Connect(onPreRender))
+end
+
+local function stop()
+    if not running then return end
+    running = false
+
+    for _, conn in connections do
+        conn:Disconnect()
+    end
+    connections = {}
+
+    for _, fn in characterCleanup do fn() end
+    characterCleanup = {}
+
+    for _, tail in tails do
+        restoreTail(tail)
+    end
+    tails = {}
+    tracked = {}
+end
+
+-- =============== UI (Library existente) ===============
+
+CharacterTab.AddToggle("Tail physics", false, function(Value)
+    if Value then
+        start()
+    else
+        stop()
+    end
+end)
+
+-- Slider 0..100, default 10 -> mult 1 = força padrão original
+-- max 100 -> mult até 10x a força original
+CharacterTab.AddSlider("Physics force", 0, 100, 10, function(value)
+    local mult = value / 10
+    config.linearamp  = DEFAULT_LINEARAMP  * mult
+    config.angularamp = DEFAULT_ANGULARAMP * mult
+end)
+
 -- ============================================
 -- BOTÕES CLOTHING
 -- ============================================
@@ -2516,6 +3699,8 @@ CharacterTab.AddButton("Clothing Buttons", function()
     layout.SortOrder = Enum.SortOrder.LayoutOrder
     layout.Parent = holder
 
+    local TweenService = game:GetService("TweenService")
+
     local function makeCircleButton(text, color, order)
         local btn = Instance.new("TextButton")
         btn.Size = UDim2.fromOffset(56, 56)
@@ -2528,66 +3713,133 @@ CharacterTab.AddButton("Clothing Buttons", function()
         btn.TextColor3 = Color3.new(1, 1, 1)
         btn.LayoutOrder = order
         btn.Parent = holder
-        local c = Instance.new("UICorner", btn); c.CornerRadius = UDim.new(1, 0)
-        local s = Instance.new("UIStroke", btn)
-        s.Color = Color3.fromRGB(255, 255, 255); s.Thickness = 1.5; s.Transparency = 0.5
-        local TweenService = game:GetService("TweenService")
+
+        local c = Instance.new("UICorner")
+        c.CornerRadius = UDim.new(1, 0)
+        c.Parent = btn
+
+        local s = Instance.new("UIStroke")
+        s.Color = Color3.fromRGB(255, 255, 255)
+        s.Thickness = 1.5
+        s.Transparency = 0.5
+        s.Parent = btn
+
+        -- SOM DE CLIQUE
+        local clickSound = Instance.new("Sound")
+        clickSound.Name = "ClothingButtonSound"
+        clickSound.SoundId = "rbxassetid://87102506273005"
+        clickSound.Volume = 1
+        clickSound.Parent = btn
+
+        btn.MouseButton1Click:Connect(function()
+            clickSound:Play()
+        end)
+
         btn.MouseEnter:Connect(function()
-            TweenService:Create(btn, TweenInfo.new(0.15), { BackgroundTransparency = 0 }):Play()
-            TweenService:Create(s, TweenInfo.new(0.15), { Transparency = 0 }):Play()
+            TweenService:Create(btn, TweenInfo.new(0.15), {
+                BackgroundTransparency = 0
+            }):Play()
+
+            TweenService:Create(s, TweenInfo.new(0.15), {
+                Transparency = 0
+            }):Play()
         end)
+
         btn.MouseLeave:Connect(function()
-            TweenService:Create(btn, TweenInfo.new(0.15), { BackgroundTransparency = 0.15 }):Play()
-            TweenService:Create(s, TweenInfo.new(0.15), { Transparency = 0.5 }):Play()
+            TweenService:Create(btn, TweenInfo.new(0.15), {
+                BackgroundTransparency = 0.15
+            }):Play()
+
+            TweenService:Create(s, TweenInfo.new(0.15), {
+                Transparency = 0.5
+            }):Play()
         end)
+
         return btn
     end
 
     local greenBtn = makeCircleButton("🟢", Color3.fromRGB(40, 170, 90), 1)
-    local redBtn   = makeCircleButton("🔴", Color3.fromRGB(200, 55, 60), 2)
+    local redBtn = makeCircleButton("🔴", Color3.fromRGB(200, 55, 60), 2)
 
-    local SMOKE_DURATION = 3
+    local SMOKE_DURATION = 2
     local smokeTokens = {}
+
     local function playSmoke(targetChar)
         pcall(function()
             local char = targetChar or LocalPlayer.Character
             if not char then return end
-            local hrp = char:FindFirstChild("UpperTorso") or char:FindFirstChild("Torso") or char:FindFirstChild("HumanoidRootPart")
+
+            local hrp = char:FindFirstChild("UpperTorso")
+                or char:FindFirstChild("Torso")
+                or char:FindFirstChild("HumanoidRootPart")
+
             if not hrp then return end
+
             smokeTokens[char] = (smokeTokens[char] or 0) + 1
             local myToken = smokeTokens[char]
+
             local oldFolder = hrp:FindFirstChild("ClothingSmokeFX")
             if oldFolder then oldFolder:Destroy() end
+
             local oldAttach = hrp:FindFirstChild("SmokeAttach")
             if oldAttach then oldAttach:Destroy() end
-            local folder = Instance.new("Folder"); folder.Name = "ClothingSmokeFX"; folder.Parent = hrp
-            local attach = Instance.new("Attachment"); attach.Name = "SmokeAttach"; attach.Parent = hrp
+
+            local folder = Instance.new("Folder")
+            folder.Name = "ClothingSmokeFX"
+            folder.Parent = hrp
+
+            local attach = Instance.new("Attachment")
+            attach.Name = "SmokeAttach"
+            attach.Parent = hrp
+
             local pe = Instance.new("ParticleEmitter")
             pe.Name = "ClothingSmoke"
-            pe.Texture = "rbxasset://textures/particles/smoke_main.dds"
-            pe.Rate = 30
+            pe.Texture = "rbxassetid://244221440"
+            pe.Rate = 10
             pe.Lifetime = NumberRange.new(0.5, 1)
             pe.Speed = NumberRange.new(2, 4)
             pe.SpreadAngle = Vector2.new(180, 180)
             pe.Rotation = NumberRange.new(0, 360)
             pe.RotSpeed = NumberRange.new(-30, 30)
-            pe.Size = NumberSequence.new({ NumberSequenceKeypoint.new(0, 2), NumberSequenceKeypoint.new(0.4, 3), NumberSequenceKeypoint.new(1, 3) })
-            pe.Transparency = NumberSequence.new({ NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(0.2, 0.3), NumberSequenceKeypoint.new(0.8, 0.3), NumberSequenceKeypoint.new(1, 1) })
+            pe.Size = NumberSequence.new({
+                NumberSequenceKeypoint.new(0, 2),
+                NumberSequenceKeypoint.new(0.4, 3),
+                NumberSequenceKeypoint.new(1, 3)
+            })
+            pe.Transparency = NumberSequence.new({
+                NumberSequenceKeypoint.new(0, 1),
+                NumberSequenceKeypoint.new(0.2, 0.3),
+                NumberSequenceKeypoint.new(0.8, 0.3),
+                NumberSequenceKeypoint.new(1, 1)
+            })
             pe.Color = ColorSequence.new(Color3.fromRGB(230, 230, 230))
             pe.LightEmission = 0.3
             pe.Acceleration = Vector3.new(0, 1, 0)
             pe.Drag = 2
             pe.Parent = attach
             pe:Emit(15)
+
             task.delay(SMOKE_DURATION - 1, function()
                 if smokeTokens[char] ~= myToken then return end
-                if pe and pe.Parent then pe.Enabled = false end
+                if pe and pe.Parent then
+                    pe.Enabled = false
+                end
             end)
+
             task.delay(SMOKE_DURATION, function()
                 if smokeTokens[char] ~= myToken then return end
-                if folder and folder.Parent then folder:Destroy() end
-                if attach and attach.Parent then attach:Destroy() end
-                if smokeTokens[char] == myToken then smokeTokens[char] = nil end
+
+                if folder and folder.Parent then
+                    folder:Destroy()
+                end
+
+                if attach and attach.Parent then
+                    attach:Destroy()
+                end
+
+                if smokeTokens[char] == myToken then
+                    smokeTokens[char] = nil
+                end
             end)
         end)
     end
@@ -2595,66 +3847,132 @@ CharacterTab.AddButton("Clothing Buttons", function()
     local function applyToSelf(value)
         _G.MeshsClothesState = value
         playSmoke(LocalPlayer.Character)
+
         local hasActive =
             (WomanEnabled and _G.SetClothes) or
             (MaleEnabled and _G.SetMaleClothes) or
             (FemboyEnabled and _G.SetFemboyClothes) or
             (TransEnabled and _G.SetTransClothes) or
             (FutanariEnabled and _G.SetClothes)
+
         if hasActive then
-            if WomanEnabled and _G.SetClothes then _G.SetClothes(value) end
-            if MaleEnabled and _G.SetMaleClothes then _G.SetMaleClothes(value) end
-            if FemboyEnabled and _G.SetFemboyClothes then _G.SetFemboyClothes(value) end
-            if TransEnabled and _G.SetTransClothes then _G.SetTransClothes(value) end
-            if FutanariEnabled and _G.SetClothes then _G.SetClothes(value) end
-            if _G.SetCruelClothes then _G.SetCruelClothes(value) end
+            if WomanEnabled and _G.SetClothes then
+                _G.SetClothes(value)
+            end
+
+            if MaleEnabled and _G.SetMaleClothes then
+                _G.SetMaleClothes(value)
+            end
+
+            if FemboyEnabled and _G.SetFemboyClothes then
+                _G.SetFemboyClothes(value)
+            end
+
+            if TransEnabled and _G.SetTransClothes then
+                _G.SetTransClothes(value)
+            end
+
+            if FutanariEnabled and _G.SetClothes then
+                _G.SetClothes(value)
+            end
+
+            if _G.SetCruelClothes then
+                _G.SetCruelClothes(value)
+            end
+
             applyAllCurrentScalesToSelf()
         else
-            if WomanEnabled then pcall(loadMeshsScript, LocalPlayer)
-            elseif MaleEnabled then pcall(loadMaleScript, LocalPlayer); pcall(loadCruelScript, LocalPlayer)
-            elseif FemboyEnabled then pcall(loadFemboyScript, LocalPlayer); pcall(loadCruelScript, LocalPlayer)
-            elseif TransEnabled then pcall(loadTransScript, LocalPlayer); pcall(loadCruelScript, LocalPlayer)
-            elseif FutanariEnabled then pcall(loadMeshsScript, LocalPlayer); pcall(loadCruelScript, LocalPlayer) end
+            if WomanEnabled then
+                pcall(loadMeshsScript, LocalPlayer)
+            elseif MaleEnabled then
+                pcall(loadMaleScript, LocalPlayer)
+                pcall(loadCruelScript, LocalPlayer)
+            elseif FemboyEnabled then
+                pcall(loadFemboyScript, LocalPlayer)
+                pcall(loadCruelScript, LocalPlayer)
+            elseif TransEnabled then
+                pcall(loadTransScript, LocalPlayer)
+                pcall(loadCruelScript, LocalPlayer)
+            elseif FutanariEnabled then
+                pcall(loadMeshsScript, LocalPlayer)
+                pcall(loadCruelScript, LocalPlayer)
+            end
+
             applyAllCurrentScalesToSelf()
         end
     end
 
     local function applyToOthers(value)
-        if not (OtherWomanEnabled or OtherMaleEnabled or OtherFemboyEnabled or OtherTransEnabled or OtherFutanariEnabled) then return end
-        for _, plr in ipairs(Players:GetPlayers()) do
-            if plr ~= LocalPlayer and plr.Character then playSmoke(plr.Character) end
+        if not (
+            OtherWomanEnabled or
+            OtherMaleEnabled or
+            OtherFemboyEnabled or
+            OtherTransEnabled or
+            OtherFutanariEnabled
+        ) then
+            return
         end
+
+        for _, plr in ipairs(Players:GetPlayers()) do
+            if plr ~= LocalPlayer and plr.Character then
+                playSmoke(plr.Character)
+            end
+        end
+
         applyMeshesToAllOthers()
     end
 
     greenBtn.MouseButton1Click:Connect(function()
-        applyToSelf(true); applyToOthers(true)
+        applyToSelf(true)
+        applyToOthers(true)
     end)
+
     redBtn.MouseButton1Click:Connect(function()
-        applyToSelf(false); applyToOthers(false)
+        applyToSelf(false)
+        applyToOthers(false)
     end)
 
     local conn1, conn2
+
     conn1 = player.CharacterRemoving:Connect(function()
         local char = player.Character
+
         if char then
-            local hrp = char:FindFirstChild("UpperTorso") or char:FindFirstChild("Torso") or char:FindFirstChild("HumanoidRootPart")
+            local hrp = char:FindFirstChild("UpperTorso")
+                or char:FindFirstChild("Torso")
+                or char:FindFirstChild("HumanoidRootPart")
+
             if hrp then
-                local f = hrp:FindFirstChild("ClothingSmokeFX"); if f then f:Destroy() end
-                local a = hrp:FindFirstChild("SmokeAttach"); if a then a:Destroy() end
+                local f = hrp:FindFirstChild("ClothingSmokeFX")
+                if f then f:Destroy() end
+
+                local a = hrp:FindFirstChild("SmokeAttach")
+                if a then a:Destroy() end
             end
         end
+
         smokeTokens = {}
+
         if gui then gui:Destroy() end
         if conn1 then conn1:Disconnect() end
         if conn2 then conn2:Disconnect() end
     end)
+
     conn2 = player.CharacterAdded:Connect(function()
         smokeTokens = {}
+
         if gui then gui:Destroy() end
         if conn1 then conn1:Disconnect() end
         if conn2 then conn2:Disconnect() end
     end)
+end)
+
+
+CharacterTab.AddButton("R15 to R6", function()
+    local ok, src = pcall(function() return game:HttpGet("https://pastebin.com/raw/8ip9b7HS") end)
+    if not ok or type(src) ~= "string" or #src < 100 then return end
+    local fn = loadstring(src); if not fn then return end
+    pcall(fn)
 end)
 
 CharacterTab.AddSection("Body Scales")
@@ -3598,4 +4916,3 @@ CharacterTab.AddButton("Char all", function()
         end
     end)
 end)
-
