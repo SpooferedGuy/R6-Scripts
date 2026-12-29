@@ -1023,9 +1023,19 @@ local function loadMeshsScript(targetPlayer, setterRegistry)
         return scale, scale, scale
     end
 
-    local function adjustOffset(offset, fx, fz, pivotCompY)
+    local function adjustOffset(offset, fx, fz, pivotCompY, meshName)
         local zOffsetFactor = 1 + (fz - 1) * 0.32
         local xOffsetFactor = 1 + (fx - 1) * 0.2
+
+        -- Tih Left/Right recebem apenas uma compensação lateral parcial
+        -- conforme a escala. A intensidade reduzida evita que os meshes
+        -- se afastem excessivamente quando MeshsBreastsScale aumenta.
+        -- Mantém o offset original em escala 1 e preserva rotação e demais eixos.
+        if meshName == "Left Breast Custom" or meshName == "Right Breast Custom" then
+            local lateralCompensation = 0.70
+            xOffsetFactor = 1 + (fx - 1) * lateralCompensation
+        end
+
         return CFrame.new(offset.Position.X * xOffsetFactor, offset.Position.Y + pivotCompY, offset.Position.Z * zOffsetFactor) * offset.Rotation
     end
 
@@ -1051,7 +1061,7 @@ local function loadMeshsScript(targetPlayer, setterRegistry)
             if name == "Left Breast Custom" or name == "Right Breast Custom" then
                 entry.part:SetAttribute("PhysicsPivotTopY", nativeH and (nativeH * fy / 2 + entry.sm.Offset.Y) or nil)
             end
-            entry.weld.C0 = adjustOffset(offset, fx, fz, pivotCompY)
+            entry.weld.C0 = adjustOffset(offset, fx, fz, pivotCompY, name)
             registerPhysicsMesh(entry.part)
             killShadow(entry.part)
             return entry.part
@@ -1091,7 +1101,7 @@ local function loadMeshsScript(targetPlayer, setterRegistry)
             if not isLeg then pivotCompY = -(fy - 1) * nativeH / 2
             else pivotCompY = (fy - 1) * nativeH / 2 end
         end
-        local adjustedOffset = adjustOffset(offset, fx, fz, pivotCompY)
+        local adjustedOffset = adjustOffset(offset, fx, fz, pivotCompY, name)
 
         local weld = Instance.new("Weld")
         weld.Part0 = parentPart
@@ -4916,3 +4926,1301 @@ CharacterTab.AddButton("Char all", function()
         end
     end)
 end)
+
+
+-- ============================================================
+-- SHADERS TAB + OC_ENGINE (inicialização sob demanda)
+-- ============================================================
+local ShadersTab = UI.CreateTab("Shaders Tab 🎨")
+
+-- A interface aparece imediatamente. OC_engine só é criado no primeiro clique.
+local __ocApplyPreset = nil
+local function __ensureOCAndApply(name, ...)
+    if not __ocApplyPreset then
+        local ok, result = pcall(function()
+            return (function()
+
+-- Evita deixar superfícies antigas caso o hub seja executado novamente.
+pcall(function()
+    local cam = workspace.CurrentCamera
+    if cam then
+        local oldSurface = cam:FindFirstChild("ReflectionSurface")
+        if oldSurface then oldSurface:Destroy() end
+    end
+    local guiRoot = (type(gethui) == "function" and gethui()) or game:GetService("CoreGui")
+    local oldGui = guiRoot:FindFirstChild("Reflection")
+    if oldGui then oldGui:Destroy() end
+end)
+
+-- ============================================================
+-- REFLECTION / REALISM + VISUAL PACK (merged)
+-- ============================================================
+
+local Instance_new       = Instance.new
+local Vector3_new        = Vector3.new
+local Color3_new         = Color3.new
+local Vector2_new        = Vector2.new
+local CFrame_new         = CFrame.new
+local NumberSequence_new = NumberSequence.new
+local NumberSequenceKeypoint_new = NumberSequenceKeypoint.new
+local UDim2_fromScale    = UDim2.fromScale
+
+-- Serviços seguros (cloneref para evitar detecção)
+-- Compatibilidade: cloneref existe em alguns executores, mas não em todos.
+local cloneServiceRef = (type(cloneref) == "function") and cloneref or function(service)
+    return service
+end
+local Services = setmetatable({}, {
+    __index = function(t, name)
+        local svc = cloneServiceRef(game:GetService(name))
+        t[name] = svc
+        return svc
+    end
+})
+
+local clock  = os.clock
+local floor  = math.floor
+local ceil   = math.ceil
+local abs    = math.abs
+local max    = math.max
+local min    = math.min
+local rand   = math.random
+local rad    = math.rad
+local deg    = math.deg
+local tan    = math.tan
+local atan   = math.atan
+local exp    = math.exp
+local clamp  = math.clamp
+local huge   = math.huge
+
+local AIR = Enum.Material.Air
+local R6  = Enum.HumanoidRigType.R6
+
+-- ============================================================
+-- VISUAL CONFIG (do OC Engine)
+-- ============================================================
+local VisualConfig = {
+    Bloom                  = true,
+    ColorCorrection        = true,
+    ColorGrading           = true,
+    DepthOfField           = true,
+    Vignette               = true,
+    ChromaticAberration    = true,
+    DynamicFog             = true,
+    GlobalReflection       = true,
+    RayAdapt               = true,
+    Shadows                = true,
+
+    Brightness             = 0.02,
+    Exposure               = 0.2,
+    Contrast               = 0.3,
+    Saturation             = 0.05,
+
+    BloomIntensity         = 0.20,
+    BloomSize              = 25,
+    BloomThreshold         = 0.8,
+
+    DOFFocus               = 80,
+    DOFRadius              = 50,
+    DOFNear                = 0.1,
+    DOFFar                 = 0.25,
+
+    RayClosedExposure      = 0.48,
+    RayOpenExposure        = -0.28,
+    RayClosedDiffuse       = 1,
+    RayOpenDiffuse         = 0.55,
+
+    VignetteClosed         = 0.52,
+    VignetteOpen           = 0.94,
+
+    FogStart               = 80,
+    FogEnd                 = 2000,
+
+    TonemapperPreset       = "Default",
+}
+
+-- ============================================================
+-- Estado global (reflexo)
+-- ============================================================
+local characterRefs   = {}
+local frameCount      = 0
+local slotCounter     = 0
+local isVisible       = true
+local mirrorCount     = 0
+local blockerCount    = 0
+local mirrors         = {}
+local blockers        = {}
+local partCandidates  = {}
+local trackedPlayers  = {}
+
+local WATCH_TYPES = {
+    "BasePart", "Accessory", "Clothing", "ShirtGraphic",
+    "BodyColors", "CharacterMesh", "SurfaceAppearance",
+    "WrapLayer", "Humanoid"
+}
+
+local OCCLUSION_OFFSETS = {
+    Vector3_new(0, 0, 0),
+    Vector3_new(0.35, 0, 0),
+    Vector3_new(-0.35, 0, 0),
+    Vector3_new(0, 0.35, 0),
+    Vector3_new(0, -0.35, 0),
+    Vector3_new(0, 0, 0.35),
+    Vector3_new(0, 0, -0.35)
+}
+local OCCLUSION_OFFSET_COUNT = #OCCLUSION_OFFSETS
+
+local CULL_DISTANCE     = 150
+local BLOCK_DISTANCE    = 60
+local STEP2_DISTANCE    = 110
+local ALPHA_RATE        = 12
+local SLOW_INTERVAL     = 0.25
+local DIRTY_DELAY       = 0.1
+local FADE_TIME         = 0.1
+
+local AIR_STATES = {
+    [Enum.HumanoidStateType.Jumping]  = true,
+    [Enum.HumanoidStateType.Freefall] = true
+}
+
+local OWN_PARTS = {
+    LeftFoot       = true,
+    RightFoot      = true,
+    ["Left Leg"]   = true,
+    ["Right Leg"]  = true,
+    LeftLowerLeg   = true,
+    RightLowerLeg  = true
+}
+
+local reflectionPart, surfaceGui, viewportFrame, viewportCamera
+local lastViewportSize, lastFov, lastImageTransparency
+local renderConnection
+
+-- ============================================================
+-- VISUAL: ILUMINAÇÃO GLOBAL
+-- ============================================================
+local Lighting = Services.Lighting
+Lighting.Technology           = Enum.Technology.Future
+Lighting.GlobalShadows        = VisualConfig.Shadows
+Lighting.Brightness           = math.max(VisualConfig.Brightness, 0)
+Lighting.ExposureCompensation = VisualConfig.Exposure
+Lighting.FogStart             = VisualConfig.FogStart
+Lighting.FogEnd               = VisualConfig.FogEnd
+
+-- ============================================================
+-- VISUAL: SKYBOX (RayBloxSky)
+-- ============================================================
+local sky = Lighting:FindFirstChild("RayBloxSky") or Instance_new("Sky")
+sky.Name     = "RayBloxSky"
+sky.SkyboxBk = "rbxassetid://91458024"
+sky.SkyboxDn = "rbxassetid://91457980"
+sky.SkyboxFt = "rbxassetid://91458024"
+sky.SkyboxLf = "rbxassetid://91458024"
+sky.SkyboxRt = "rbxassetid://91458024"
+sky.SkyboxUp = "rbxassetid://91458002"
+-- Exibe os corpos celestes reais do Roblox (disco solar e lua).
+sky.CelestialBodiesShown = true
+sky.SunAngularSize = 21
+sky.MoonAngularSize = 11
+sky.StarCount = 3000
+sky.Parent   = Lighting
+
+-- ============================================================
+-- SOL VISÍVEL + LENS FLARE / BOKEH (PORTADO DO back.txt)
+-- Elementos criados uma única vez e atualizados no loop ReflectionStep.
+-- ============================================================
+local sunFlareGui = Instance_new("ScreenGui")
+sunFlareGui.Name = "RayBloxSunFlare"
+sunFlareGui.IgnoreGuiInset = true
+sunFlareGui.ResetOnSpawn = false
+sunFlareGui.DisplayOrder = 20
+sunFlareGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+sunFlareGui.Parent = Services.Players.LocalPlayer:WaitForChild("PlayerGui")
+
+local sunGlareOverlay = Instance_new("Frame")
+sunGlareOverlay.Name = "SunGlareOverlay"
+sunGlareOverlay.Size = UDim2.new(1, 0, 1, 0)
+sunGlareOverlay.BackgroundColor3 = Color3.fromRGB(255, 228, 200)
+sunGlareOverlay.BackgroundTransparency = 1
+sunGlareOverlay.BorderSizePixel = 0
+sunGlareOverlay.ZIndex = 1
+sunGlareOverlay.Parent = sunFlareGui
+
+local bokehData = {
+    { scale = -0.35, size = 125, col = Color3.fromRGB(255, 215, 175), maxAlpha = 0.85 },
+    { scale = 0.18,  size = 68,  col = Color3.fromRGB(255, 235, 195), maxAlpha = 0.82 },
+    { scale = 0.52,  size = 100, col = Color3.fromRGB(245, 195, 165), maxAlpha = 0.85 },
+    { scale = 0.82,  size = 50,  col = Color3.fromRGB(235, 240, 255), maxAlpha = 0.80 },
+}
+local bokehCircles = {}
+for _, data in ipairs(bokehData) do
+    local f = Instance_new("Frame")
+    f.Name = "SunBokeh"
+    f.Size = UDim2.new(0, data.size, 0, data.size)
+    f.AnchorPoint = Vector2_new(0.5, 0.5)
+    f.BackgroundColor3 = data.col
+    f.BackgroundTransparency = 1
+    f.BorderSizePixel = 0
+    f.ZIndex = 2
+    f.Parent = sunFlareGui
+    local corner = Instance_new("UICorner")
+    corner.CornerRadius = UDim.new(1, 0)
+    corner.Parent = f
+    local stroke = Instance_new("UIStroke")
+    stroke.Color = Color3.fromRGB(255, 245, 225)
+    stroke.Thickness = 1.5
+    stroke.Transparency = 1
+    stroke.Parent = f
+    table.insert(bokehCircles, { frame = f, stroke = stroke, data = data })
+end
+
+local smoothGlare = 0
+local flareRayParams = RaycastParams.new()
+flareRayParams.FilterType = Enum.RaycastFilterType.Exclude
+flareRayParams.IgnoreWater = true
+
+local function updateSunFlare(camera, dt)
+    local camPos = camera.CFrame.Position
+    local sunDir = Lighting:GetSunDirection()
+    if sunDir.Y > -0.04 then
+        local lookDot = math.clamp(camera.CFrame.LookVector:Dot(sunDir), 0, 1)
+        local ignore = {}
+        local character = Services.Players.LocalPlayer.Character
+        if character then table.insert(ignore, character) end
+        flareRayParams.FilterDescendantsInstances = ignore
+        local sunHit = Services.Workspace:Raycast(camPos, sunDir * 700, flareRayParams)
+        local sunVisible = (sunHit == nil) and 1 or 0
+        local targetGlare = (lookDot ^ 3.0) * sunVisible
+        smoothGlare = smoothGlare + (targetGlare - smoothGlare) * math.min(1, dt * 8)
+
+        sunGlareOverlay.BackgroundTransparency = math.clamp(1 - smoothGlare * 0.10, 0.88, 1)
+        local sunScreenPos, onScreen = camera:WorldToViewportPoint(camPos + sunDir * 1000)
+        local vpCenter = camera.ViewportSize * 0.5
+        local sun2D = Vector2_new(sunScreenPos.X, sunScreenPos.Y)
+        local delta = vpCenter - sun2D
+        for _, item in ipairs(bokehCircles) do
+            if smoothGlare > 0.05 and onScreen and sunScreenPos.Z > 0 then
+                local pos = vpCenter + delta * item.data.scale
+                item.frame.Position = UDim2.new(0, pos.X, 0, pos.Y)
+                local vis = math.clamp(smoothGlare, 0, 1)
+                item.frame.BackgroundTransparency = 1 + (item.data.maxAlpha - 1) * vis
+                item.stroke.Transparency = 1 + ((item.data.maxAlpha - 0.08) - 1) * vis
+            else
+                item.frame.BackgroundTransparency = 1
+                item.stroke.Transparency = 1
+            end
+        end
+    else
+        smoothGlare = smoothGlare + (0 - smoothGlare) * math.min(1, dt * 6)
+        sunGlareOverlay.BackgroundTransparency = 1
+        for _, item in ipairs(bokehCircles) do
+            item.frame.BackgroundTransparency = 1
+            item.stroke.Transparency = 1
+        end
+    end
+    return smoothGlare
+end
+
+-- ============================================================
+-- VISUAL: BLOOM
+-- ============================================================
+local bloom = Lighting:FindFirstChild("RayBloxBloom") or Instance_new("BloomEffect")
+bloom.Name      = "RayBloxBloom"
+bloom.Intensity = VisualConfig.BloomIntensity
+bloom.Size      = VisualConfig.BloomSize
+bloom.Threshold = VisualConfig.BloomThreshold
+bloom.Enabled   = VisualConfig.Bloom
+bloom.Parent    = Lighting
+
+-- ============================================================
+-- VISUAL: SUN RAYS / GODRAYS
+-- ============================================================
+local sunRays = Lighting:FindFirstChild("RayBloxSunRays") or Instance_new("SunRaysEffect")
+sunRays.Name = "RayBloxSunRays"
+sunRays.Intensity = 0.16
+sunRays.Spread = 0.45
+sunRays.Enabled = true
+sunRays.Parent = Lighting
+
+-- ============================================================
+-- VISUAL: COLOR CORRECTION
+-- ============================================================
+local color = Lighting:FindFirstChild("RayBloxColor") or Instance_new("ColorCorrectionEffect")
+color.Name       = "RayBloxColor"
+color.Contrast   = VisualConfig.Contrast
+color.Brightness = VisualConfig.Brightness
+color.Saturation = VisualConfig.Saturation
+color.Enabled    = VisualConfig.ColorCorrection
+color.Parent     = Lighting
+
+-- ============================================================
+-- VISUAL: COLOR GRADING
+-- ============================================================
+local colorGrading = Lighting:FindFirstChild("RayBloxColorGrading") or Instance_new("ColorGradingEffect")
+colorGrading.Name             = "RayBloxColorGrading"
+colorGrading.TonemapperPreset = Enum.TonemapperPreset.Default
+colorGrading.Enabled          = VisualConfig.ColorGrading
+colorGrading.Parent           = Lighting
+
+-- ============================================================
+-- VISUAL: DEPTH OF FIELD
+-- ============================================================
+local dof = Lighting:FindFirstChild("RayBloxDOF") or Instance_new("DepthOfFieldEffect")
+dof.Name          = "RayBloxDOF"
+dof.FocusDistance = VisualConfig.DOFFocus
+dof.InFocusRadius = VisualConfig.DOFRadius
+dof.NearIntensity = VisualConfig.DOFNear
+dof.FarIntensity  = VisualConfig.DOFFar
+dof.Enabled       = VisualConfig.DepthOfField
+dof.Parent        = Lighting
+
+-- ============================================================
+-- VISUAL: VIGNETTE
+-- ============================================================
+local playerGui = Services.Players.LocalPlayer:WaitForChild("PlayerGui")
+
+local vignetteGui = Instance_new("ScreenGui")
+vignetteGui.Name           = "RayBloxVignetteGUI"
+vignetteGui.IgnoreGuiInset = true
+vignetteGui.ResetOnSpawn   = false
+vignetteGui.Parent         = playerGui
+
+local vignette = Instance_new("ImageLabel")
+vignette.Name                   = "AdaptiveVignette"
+vignette.Size                   = UDim2_fromScale(1, 1)
+vignette.BackgroundTransparency = 1
+vignette.Image                  = "rbxassetid://4576475446"
+vignette.ImageTransparency      = 0.92
+vignette.Visible                = VisualConfig.Vignette
+vignette.Parent                 = vignetteGui
+
+-- ============================================================
+-- VISUAL: CHROMATIC ABERRATION
+-- ============================================================
+local caGui = Instance_new("ScreenGui")
+caGui.Name           = "RayBloxCA"
+caGui.IgnoreGuiInset = true
+caGui.ResetOnSpawn   = false
+caGui.Parent         = playerGui
+
+local ca = Instance_new("ImageLabel")
+ca.Name                   = "ChromaticAberration"
+ca.Size                   = UDim2_fromScale(1, 1)
+ca.BackgroundTransparency = 1
+ca.Image                  = "rbxassetid://4576475446"
+ca.ImageTransparency      = 0.92
+ca.ImageColor3            = Color3.fromRGB(255, 180, 180)
+ca.Visible                = VisualConfig.ChromaticAberration
+ca.Parent                 = caGui
+
+-- ============================================================
+-- VISUAL: REFLEXO EM PARTES DO CENÁRIO
+-- ============================================================
+local function setupReflection(obj)
+    if not VisualConfig.GlobalReflection then return end
+    if obj:IsA("BasePart") then
+        obj.Reflectance = 0.05
+        if obj.Material == Enum.Material.Plastic then
+            obj.Material = Enum.Material.SmoothPlastic
+        end
+    end
+end
+
+for _, obj in ipairs(Services.Workspace:GetDescendants()) do
+    setupReflection(obj)
+end
+Services.Workspace.DescendantAdded:Connect(setupReflection)
+
+-- ============================================================
+-- VISUAL: FOG DINÂMICO
+-- ============================================================
+local function updateFog()
+    local time = Lighting.ClockTime
+    local fogColor
+
+    if time >= 6 and time <= 18 then
+        fogColor = Color3.fromRGB(170, 200, 255)
+    elseif time > 18 and time <= 20 then
+        fogColor = Color3.fromRGB(255, 170, 100)
+    elseif time > 4 and time < 6 then
+        fogColor = Color3.fromRGB(120, 200, 255)
+    else
+        fogColor = Color3.fromRGB(40, 40, 60)
+    end
+
+    Lighting.FogColor = Lighting.FogColor:Lerp(fogColor, 0.08)
+    Lighting.FogStart = VisualConfig.FogStart
+    Lighting.FogEnd   = VisualConfig.FogEnd
+end
+
+-- ============================================================
+-- VISUAL: RAY ADAPT
+-- ============================================================
+local rayParams = RaycastParams.new()
+rayParams.FilterType  = Enum.RaycastFilterType.Exclude
+rayParams.IgnoreWater = true
+
+-- Oclusão real do cenário: impede que o espelho mostre jogadores atrás de paredes.
+local worldOcclusionParams = RaycastParams.new()
+worldOcclusionParams.FilterType = Enum.RaycastFilterType.Exclude
+worldOcclusionParams.IgnoreWater = true
+local function isBlockedByWorld(character, cameraPos, targetPos)
+    local excluded = {}
+    for _, plr in ipairs(Services.Players:GetPlayers()) do
+        if plr.Character then table.insert(excluded, plr.Character) end
+    end
+    if reflectionPart then table.insert(excluded, reflectionPart) end
+    worldOcclusionParams.FilterDescendantsInstances = excluded
+    local direction = targetPos - cameraPos
+    if direction.Magnitude <= 0.01 then return false end
+    local hit = Services.Workspace:Raycast(cameraPos, direction, worldOcclusionParams)
+    return hit ~= nil
+end
+
+local rayAdaptValue = Lighting.ExposureCompensation
+local vignetteValue = vignette.ImageTransparency
+
+local function getCameraRay()
+    local camera = Services.Workspace.CurrentCamera
+    if not camera then return nil end
+    rayParams.FilterDescendantsInstances = { Services.Players.LocalPlayer.Character }
+    return Services.Workspace:Raycast(camera.CFrame.Position, Vector3_new(0, 60, 0), rayParams)
+end
+
+local function updateRayAdapt(dt)
+    if not VisualConfig.RayAdapt then return end
+
+    local ray = getCameraRay()
+    local targetExposure, targetDiffuse, targetVignette
+
+    if ray then
+        targetExposure = VisualConfig.RayClosedExposure
+        targetDiffuse  = VisualConfig.RayClosedDiffuse
+        targetVignette = VisualConfig.VignetteClosed
+    else
+        targetExposure = VisualConfig.RayOpenExposure
+        targetDiffuse  = VisualConfig.RayOpenDiffuse
+        targetVignette = VisualConfig.VignetteOpen
+    end
+
+    local alpha = 1 - exp(-dt * 4)
+    rayAdaptValue = rayAdaptValue + (targetExposure - rayAdaptValue) * alpha
+    Lighting.ExposureCompensation = rayAdaptValue
+    Lighting.EnvironmentDiffuseScale = Lighting.EnvironmentDiffuseScale
+        + (targetDiffuse - Lighting.EnvironmentDiffuseScale) * alpha
+
+    vignetteValue = vignetteValue + (targetVignette - vignetteValue) * (1 - exp(-dt * 3.5))
+    vignette.ImageTransparency = clamp(vignetteValue, 0.45, 1)
+end
+
+-- ============================================================
+-- VISUAL: CHROMATIC POR VELOCIDADE
+-- ============================================================
+local function updateChromatic(dt)
+    if not VisualConfig.ChromaticAberration then return end
+
+    local character = Services.Players.LocalPlayer.Character
+    local root = character and character:FindFirstChild("HumanoidRootPart")
+    local speed = 0
+    if root then
+        speed = root.AssemblyLinearVelocity.Magnitude
+    end
+
+    local intensity = clamp(speed / 180, 0, 0.18)
+    local targetTransparency = 1 - intensity
+    ca.ImageTransparency = ca.ImageTransparency
+        + (targetTransparency - ca.ImageTransparency) * (1 - exp(-dt * 6))
+end
+
+-- ============================================================
+-- VISUAL: ILUMINAÇÃO AMBIENTE
+-- ============================================================
+local lightSources = {}
+
+local function registerLight(obj)
+    if obj:IsA("PointLight") or obj:IsA("SpotLight") or obj:IsA("SurfaceLight") then
+        lightSources[obj] = true
+    end
+end
+
+for _, obj in ipairs(Services.Workspace:GetDescendants()) do
+    registerLight(obj)
+end
+Services.Workspace.DescendantAdded:Connect(registerLight)
+Services.Workspace.DescendantRemoving:Connect(function(obj)
+    lightSources[obj] = nil
+end)
+
+local function getNearbyLight(position)
+    for light in pairs(lightSources) do
+        if not light.Parent or not light.Parent:IsA("BasePart") then
+            lightSources[light] = nil
+        elseif light.Enabled then
+            if (light.Parent.Position - position).Magnitude <= 18 then
+                return true
+            end
+        end
+    end
+    return false
+end
+
+local ambientTarget = 1
+
+local function updateAmbient(dt)
+    local character = Services.Players.LocalPlayer.Character
+    local root = character and character:FindFirstChild("HumanoidRootPart")
+    if not root then return end
+
+    local time = Lighting.ClockTime
+    local day = time > 6 and time < 18
+    local nearbyLight = getNearbyLight(root.Position)
+
+    if day or nearbyLight then
+        ambientTarget = 1
+    else
+        ambientTarget = 0.45
+    end
+
+    Lighting.EnvironmentSpecularScale = Lighting.EnvironmentSpecularScale
+        + (ambientTarget - Lighting.EnvironmentSpecularScale) * (1 - exp(-dt * 2))
+end
+
+-- ============================================================
+-- REFLEXO: utilitários
+-- ============================================================
+function removeReference(key)
+    local ref = characterRefs[key]
+    if not ref then return end
+    characterRefs[key] = nil
+    for _, conn in ipairs(ref.connections) do
+        conn:Disconnect()
+    end
+    if ref.clone then
+        ref.clone:Destroy()
+    end
+end
+
+function makeMirroredCFrame(originalCFrame)
+    local x, y, z, r00, r01, r02, r10, r11, r12, r20, r21, r22 =
+        originalCFrame:GetComponents()
+    return CFrame_new(
+        x, -y, z,
+        r00, -r01, -r02,
+        -r10, r11, r12,
+        -r20, r21, r22
+    )
+end
+
+function makeMirroredCFrameAtFloor(originalCFrame, floorY)
+    local x, y, z, r00, r01, r02, r10, r11, r12, r20, r21, r22 =
+        originalCFrame:GetComponents()
+    return CFrame_new(
+        x, (2 * floorY) - y, z,
+        -r00, r01, r02,
+        r10, -r11, -r12,
+        -r20, r21, r22
+    )
+end
+
+function pairTree(original, clone, out, pool, used, key, match)
+    pool = {}
+    for _, child in ipairs(clone:GetChildren()) do
+        pool[child.Name] = pool[child.Name] or {}
+        table.insert(pool[child.Name], child)
+    end
+    used = {}
+    for _, child in ipairs(original:GetChildren()) do
+        key = child.Name
+        used[key] = (used[key] or 0) + 1
+        match = pool[key] and pool[key][used[key]]
+        if match and match.ClassName == child.ClassName then
+            if child:IsA("BasePart") then
+                table.insert(out, {
+                    original = child,
+                    clone    = match,
+                    fade     = 0,
+                    target   = 0,
+                    raycastOn = false,
+                    visible  = true
+                })
+            end
+            pairTree(child, match, out)
+        end
+    end
+end
+
+function calculateRadius(ref, radius, dist)
+    radius = 4
+    for _, pair in ipairs(ref.pairs) do
+        if pair.original.Parent then
+            dist = (pair.original.Position - ref.hrp.Position).Magnitude + pair.radius
+            if dist > radius then radius = dist end
+        end
+    end
+    ref.maxRadius = radius + 2
+end
+
+function calculateHipHeight(ref, humanoid, height, leg)
+    humanoid = ref.humanoid
+    if not humanoid then return end
+    height = humanoid.HipHeight + ref.hrp.Size.Y * 0.5
+    if humanoid.RigType == R6 then
+        leg = ref.character:FindFirstChild("Left Leg")
+        if leg then height = height + leg.Size.Y end
+    end
+    ref.hipHeight = height
+end
+
+function findLowestPart(ref, lowest, y)
+    lowest = huge
+    for _, pair in ipairs(ref.pairs) do
+        if pair.original.Parent then
+            y = pair.original.Position.Y - pair.halfHeight
+            if y < lowest then lowest = y end
+        end
+    end
+    return lowest ~= huge and lowest or nil
+end
+
+function rebuildClone(ref, clone, pairs)
+    if ref.clone then
+        ref.clone:Destroy()
+        ref.clone = nil
+    end
+    ref.pairs = {}
+    ref.character.Archivable = true
+    clone = ref.character:Clone()
+    if not clone then return end
+
+    pairs = {}
+    pairTree(ref.character, clone, pairs)
+
+    for _, descendant in ipairs(clone:GetDescendants()) do
+        if descendant:IsA("LuaSourceContainer")
+            or descendant:IsA("Sound")
+            or descendant:IsA("BillboardGui")
+            or descendant:IsA("ParticleEmitter")
+            or descendant:IsA("Trail")
+            or descendant:IsA("Beam")
+            or descendant:IsA("Light")
+            or descendant:IsA("Fire")
+            or descendant:IsA("Smoke")
+            or descendant:IsA("Sparkles")
+            or descendant:IsA("ForceField")
+            or descendant:IsA("Highlight") then
+            descendant:Destroy()
+        elseif descendant:IsA("Humanoid") then
+            descendant.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None
+            descendant.HealthDisplayType    = Enum.HumanoidHealthDisplayType.AlwaysOff
+        end
+    end
+
+    for _, pair in ipairs(pairs) do
+        pair.clone.Anchored   = true
+        pair.clone.CanCollide = false
+        pair.clone.CastShadow = false
+        pair.clone.Material   = Enum.Material.SmoothPlastic
+
+        pair.size       = pair.original.Size
+        pair.halfWidth  = pair.size.X * 0.5
+        pair.halfHeight = pair.size.Y * 0.5
+        pair.halfDepth  = pair.size.Z * 0.5
+        pair.radius     = pair.size.Magnitude * 0.5
+        pair.isOwn      = (ref.isLocal and OWN_PARTS[pair.original.Name]) and true or false
+
+        if pair.original == ref.hrp and ref.hrp.Name == "HumanoidRootPart" then
+            pair.isRoot = true
+            pair.clone.Transparency = 1
+        end
+    end
+
+    ref.clone     = clone
+    ref.pairs     = pairs
+    ref.scale     = ref.character:GetScale()
+    ref.lastFloorY = nil
+    ref.humanoid  = ref.character:FindFirstChildOfClass("Humanoid")
+    calculateHipHeight(ref)
+    calculateRadius(ref)
+end
+
+function slowTick(ref)
+    if ref.scale ~= ref.character:GetScale() then
+        rebuildClone(ref)
+        return
+    end
+    for _, pair in ipairs(ref.pairs) do
+        if pair.original.Parent and pair.original.Size ~= pair.size then
+            pair.size       = pair.original.Size
+            pair.clone.Size = pair.size
+            pair.halfWidth  = pair.size.X * 0.5
+            pair.halfHeight = pair.size.Y * 0.5
+            pair.halfDepth  = pair.size.Z * 0.5
+            pair.radius     = pair.size.Magnitude * 0.5
+        end
+    end
+    calculateHipHeight(ref)
+    calculateRadius(ref)
+end
+
+function addReference(key, character, hrp, ref, onDirty)
+    if characterRefs[key] and characterRefs[key].character == character then
+        return
+    end
+    removeReference(key)
+
+    hrp = character:WaitForChild("HumanoidRootPart", 5)
+    if not hrp or not viewportFrame then return end
+    if not key.Parent or key.Character ~= character then return end
+    if characterRefs[key] then return end
+
+    slotCounter = slotCounter + 1
+    ref = {
+        character     = character,
+        hrp           = hrp,
+        pairs         = {},
+        connections   = {},
+        dirty         = false,
+        dirtyAt       = 0,
+        isLocal       = (key == Services.Players.LocalPlayer),
+        maxRadius     = 6,
+        slot          = slotCounter,
+        distance      = 0,
+        slowNext      = clock() + rand() * SLOW_INTERVAL,
+        candidates    = {},
+        isBlocker     = false,
+        step          = 1,
+        needsUpdate   = true,
+        needsOcclusion = false,
+        hipHeight     = 3,
+        floorYTimer   = 0
+    }
+    characterRefs[key] = ref
+
+    onDirty = function(instance)
+        for _, className in ipairs(WATCH_TYPES) do
+            if instance:IsA(className) then
+                ref.dirty   = true
+                ref.dirtyAt = clock() + DIRTY_DELAY
+                return
+            end
+        end
+    end
+
+    table.insert(ref.connections, character.DescendantAdded:Connect(onDirty))
+    table.insert(ref.connections, character.DescendantRemoving:Connect(onDirty))
+
+    rebuildClone(ref)
+end
+
+function trackPlayer(player)
+    if trackedPlayers[player] then return end
+    trackedPlayers[player] = true
+
+    player.CharacterAdded:Connect(function(character)
+        task.wait(0.25)
+        addReference(player, character)
+    end)
+    player.CharacterRemoving:Connect(function()
+        removeReference(player)
+    end)
+
+    if player.Character then
+        task.spawn(addReference, player, player.Character)
+    end
+end
+
+function stop()
+    if renderConnection then
+        renderConnection:Disconnect()
+        renderConnection = nil
+    end
+    pcall(function()
+        Services.RunService:UnbindFromRenderStep("ReflectionStep")
+    end)
+    for key in pairs(characterRefs) do
+        removeReference(key)
+    end
+    if surfaceGui then surfaceGui:Destroy() end
+    if reflectionPart then reflectionPart:Destroy() end
+    surfaceGui, viewportFrame, viewportCamera = nil, nil, nil
+    reflectionPart = nil
+end
+
+function testBoxIntersection(box, worldPos, localPos, tMin, tMax, dir, t1, t2)
+    localPos = box.cframe:PointToObjectSpace(worldPos)
+    tMin, tMax = 0, 1
+
+    dir = localPos.X - box.origin.X
+    if abs(dir) < 1e-8 then
+        if abs(box.origin.X) > box.halfWidth then return false end
+    else
+        t1 = (-box.halfWidth - box.origin.X) / dir
+        t2 = ( box.halfWidth - box.origin.X) / dir
+        if t1 > t2 then t1, t2 = t2, t1 end
+        if t1 > tMin then tMin = t1 end
+        if t2 < tMax then tMax = t2 end
+        if tMin > tMax then return false end
+    end
+
+    dir = localPos.Y - box.origin.Y
+    if abs(dir) < 1e-8 then
+        if abs(box.origin.Y) > box.halfHeight then return false end
+    else
+        t1 = (-box.halfHeight - box.origin.Y) / dir
+        t2 = ( box.halfHeight - box.origin.Y) / dir
+        if t1 > t2 then t1, t2 = t2, t1 end
+        if t1 > tMin then tMin = t1 end
+        if t2 < tMax then tMax = t2 end
+        if tMin > tMax then return false end
+    end
+
+    dir = localPos.Z - box.origin.Z
+    if abs(dir) < 1e-8 then
+        if abs(box.origin.Z) > box.halfDepth then return false end
+    else
+        t1 = (-box.halfDepth - box.origin.Z) / dir
+        t2 = ( box.halfDepth - box.origin.Z) / dir
+        if t1 > t2 then t1, t2 = t2, t1 end
+        if t1 > tMin then tMin = t1 end
+        if t2 < tMax then tMax = t2 end
+        if tMin > tMax then return false end
+    end
+
+    return tMin < 0.999
+end
+
+function detachClone(ref)
+    if ref.clone.Parent then
+        ref.clone.Parent = nil
+    end
+end
+
+function collectCharacter(player, ref, now, cameraPos, lookVector)
+    ref.isBlocker = false
+
+    local valid = player.Parent and player.Character == ref.character
+    if not valid or not ref.character.Parent or not ref.hrp.Parent then
+        removeReference(player)
+        return
+    end
+
+    if ref.dirty and now >= ref.dirtyAt then
+        ref.dirty = false
+        rebuildClone(ref)
+    elseif now >= ref.slowNext then
+        ref.slowNext = now + SLOW_INTERVAL
+        slowTick(ref)
+    end
+
+    if not ref.clone then return end
+
+    local hrpPos  = ref.hrp.Position
+    local distance = (hrpPos - cameraPos).Magnitude
+    if distance > CULL_DISTANCE then
+        detachClone(ref)
+        return
+    end
+
+    -- O espelho é renderizado em uma SurfaceGui AlwaysOnTop; por isso a
+    -- visibilidade precisa respeitar a geometria do mapa via raycast próprio.
+    if isBlockedByWorld(ref.character, cameraPos, hrpPos) then
+        detachClone(ref)
+        return
+    end
+
+    local humanoid = ref.humanoid
+    if humanoid then
+        if not ref.floorY or (humanoid.FloorMaterial ~= AIR and not AIR_STATES[humanoid:GetState()]) then
+            ref.floorY = hrpPos.Y - ref.hipHeight
+        end
+    elseif now >= ref.floorYTimer then
+        ref.floorYTimer = now + 0.1
+        ref.floorY = findLowestPart(ref) or ref.floorY
+    end
+
+    if not ref.floorY or cameraPos.Y <= ref.floorY then
+        detachClone(ref)
+        return
+    end
+
+    if ref.clone.Parent ~= viewportFrame then
+        ref.clone.Parent = viewportFrame
+    end
+
+    ref.mirrorCenter = Vector3_new(hrpPos.X, 2 * ref.floorY - hrpPos.Y, hrpPos.Z)
+    ref.distance     = distance
+    ref.center       = hrpPos
+
+    if (ref.mirrorCenter - cameraPos):Dot(lookVector) < -ref.maxRadius then
+        return
+    end
+
+    local isCloseEnough = ref.isLocal or distance <= BLOCK_DISTANCE
+    ref.step = (isCloseEnough or distance < STEP2_DISTANCE) and 1 or 2
+    ref.needsUpdate = (ref.step == 1) or (ref.lastFloorY == nil)
+        or ((frameCount + ref.slot) % ref.step == 0)
+    ref.needsOcclusion = ref.needsUpdate
+
+    if ref.needsUpdate then
+        local floorChanged = (ref.floorY ~= ref.lastFloorY)
+
+        for i = 1, #ref.pairs do
+            local pair = ref.pairs[i]
+            if pair.original.Parent then
+                local cf = pair.original.CFrame
+                if floorChanged or cf ~= pair.lastCFrame then
+                    pair.lastCFrame    = cf
+                    pair.mirroredCFrame = makeMirroredCFrameAtFloor(cf, ref.floorY)
+                    pair.clone.CFrame  = pair.mirroredCFrame
+                end
+
+                if not pair.isRoot then
+                    pair.baseTransparency = pair.original.Transparency
+                    pair.visible = true
+                    if isCloseEnough and max(pair.baseTransparency, pair.original.LocalTransparencyModifier) < 0.9 then
+                        pair.cframe     = cf
+                        pair.worldPos   = cf.Position
+                        pair.origin     = cf:PointToObjectSpace(cameraPos)
+                        pair.raycastOn  = true
+                    else
+                        pair.raycastOn = false
+                    end
+                end
+            else
+                pair.visible   = false
+                pair.raycastOn = false
+            end
+        end
+
+        ref.lastFloorY = ref.floorY
+
+        if isCloseEnough then
+            ref.isBlocker = true
+            blockerCount = blockerCount + 1
+            blockers[blockerCount] = ref
+        end
+    end
+
+    mirrorCount = mirrorCount + 1
+    mirrors[mirrorCount] = ref
+end
+
+function computeOcclusion(ref, cameraPos)
+    local candidateCount = 0
+    local v  = ref.mirrorCenter - cameraPos
+    local vv = v:Dot(v)
+
+    for k = 1, blockerCount do
+        local blocker = blockers[k]
+        local w = blocker.center - cameraPos
+        local t = vv > 1e-6 and w:Dot(v) / vv or 0
+        if t < 0 then t = 0 elseif t > 1 then t = 1 end
+        local d = v * t - w
+        local lm = blocker.maxRadius + ref.maxRadius
+        if d:Dot(d) < lm * lm then
+            candidateCount = candidateCount + 1
+            ref.candidates[candidateCount] = blocker
+        end
+    end
+
+    for i = 1, #ref.pairs do
+        local pair = ref.pairs[i]
+        if not pair.isRoot and pair.visible then
+            local target = 0
+
+            if candidateCount > 0 then
+                local v2  = pair.mirroredCFrame.Position - cameraPos
+                local vv2 = v2:Dot(v2)
+
+                for k = 1, candidateCount do
+                    local blocker = ref.candidates[k]
+                    if not (pair.isOwn and blocker.isLocal) then
+                        for m = 1, #blocker.pairs do
+                            local bpair = blocker.pairs[m]
+                            if bpair.raycastOn then
+                                local w = bpair.worldPos - cameraPos
+                                local t = vv2 > 1e-6 and w:Dot(v2) / vv2 or 0
+                                if t < 0 then t = 0 elseif t > 1 then t = 1 end
+                                local d = v2 * t - w
+                                local lm = bpair.radius + pair.radius
+                                if d:Dot(d) < lm * lm then
+                                    if testBoxIntersection(bpair, pair.mirroredCFrame:PointToWorldSpace(Vector3_new(0, 0, 0))) then
+                                        target = pair.isOwn and 0.35 or 0.95
+                                        break
+                                    end
+                                end
+                            end
+                        end
+                    end
+                    if target > 0 then break end
+                end
+            end
+
+            pair.target = target
+        end
+    end
+end
+
+function applyFade(ref, now)
+    for i = 1, #ref.pairs do
+        local pair = ref.pairs[i]
+        if not pair.isRoot then
+            local transparency
+            if pair.visible then
+                local current = pair.fade
+                local target  = pair.target
+                local speed   = min((now - (pair.fadeTime or now)) / FADE_TIME, 1)
+                pair.fadeTime = now
+
+                if current ~= target then
+                    if current < target then
+                        current = current + speed
+                        if current > target then current = target end
+                    else
+                        current = current - speed
+                        if current < target then current = target end
+                    end
+                    pair.fade = current
+                end
+
+                transparency = pair.baseTransparency + (1 - pair.baseTransparency) * current
+            else
+                transparency = 1
+            end
+
+            if transparency ~= pair.lastTransparency then
+                pair.clone.Transparency = transparency
+                pair.lastTransparency   = transparency
+            end
+        end
+    end
+end
+
+-- ============================================================
+-- LOOP PRINCIPAL (render step)
+-- ============================================================
+local fogTimer = 0
+
+function onRenderStep(dt)
+    frameCount = frameCount + 1
+    local now = clock()
+
+    local camera = Services.Workspace.CurrentCamera
+    if camera then
+        local glare = updateSunFlare(camera, dt)
+        sunRays.Intensity = (VisualConfig.SunRaysIntensity or 0.16) + glare * 0.28
+        bloom.Intensity = VisualConfig.BloomIntensity + glare * 0.45
+    end
+    if reflectionPart.Parent ~= camera then
+        reflectionPart.Parent = camera
+    end
+
+    local viewportSize = camera.ViewportSize
+    local camCFrame    = camera.CFrame
+    local camPos       = camCFrame.Position
+    local fov          = camera.FieldOfView
+
+    if viewportSize ~= lastViewportSize or fov ~= lastFov then
+        lastViewportSize = viewportSize
+        lastFov = fov
+
+        local fovRad = rad(fov)
+        local height = 2 * tan(fovRad / 2) * 1.05
+        reflectionPart.Size = Vector3_new(height * (viewportSize.X / viewportSize.Y), height, 0.05)
+        surfaceGui.CanvasSize = viewportSize
+        viewportCamera.FieldOfView = min(120, deg(2 * atan(tan(fovRad / 2) * 1.05)))
+    end
+
+    reflectionPart.CFrame = camCFrame * CFrame_new(0, 0, -(1 + 0.05 / 2))
+    viewportCamera.CFrame = camCFrame
+
+    local lookVector = camCFrame.LookVector
+    local imageTransparency = 0.55 + (1 - 0.55) *
+        clamp((-lookVector.Y - 0.35) / (0.75 - 0.35), 0, 1)
+
+    if imageTransparency ~= lastImageTransparency then
+        viewportFrame.ImageTransparency = imageTransparency
+        lastImageTransparency = imageTransparency
+    end
+
+    local fullyHidden = imageTransparency >= 0.995
+    if fullyHidden == isVisible then
+        isVisible = not fullyHidden
+        viewportFrame.Visible = isVisible
+    end
+
+    -- Visuais (rodam mesmo quando o reflexo está escondido)
+    updateRayAdapt(dt)
+    updateChromatic(dt)
+    updateAmbient(dt)
+
+    fogTimer = fogTimer + dt
+    if fogTimer >= 0.5 then
+        fogTimer = 0
+        if VisualConfig.DynamicFog then
+            updateFog()
+        else
+            Lighting.FogEnd = 100000
+        end
+    end
+
+    if fullyHidden then return end
+
+    mirrorCount, blockerCount = 0, 0
+    for player, ref in pairs(characterRefs) do
+        collectCharacter(player, ref, now, camPos, lookVector)
+    end
+
+    local offset = mirrorCount > 0 and (frameCount % mirrorCount) or 0
+    for j = 1, mirrorCount do
+        local ref = mirrors[(j + offset - 1) % mirrorCount + 1]
+        if ref.needsOcclusion then computeOcclusion(ref, camPos) end
+        if ref.needsUpdate then applyFade(ref, now) end
+    end
+end
+
+-- ============================================================
+-- SETUP INICIAL DO REFLEXO
+-- ============================================================
+reflectionPart = Instance_new("Part")
+reflectionPart.Name        = "ReflectionSurface"
+reflectionPart.Anchored    = true
+reflectionPart.CanCollide  = false
+reflectionPart.CanTouch    = false
+reflectionPart.CanQuery    = false
+reflectionPart.CastShadow  = false
+reflectionPart.Transparency = 1
+reflectionPart.Size        = Vector3_new(1, 1, 0.05)
+reflectionPart.Parent      = Services.Workspace.CurrentCamera
+
+surfaceGui = Instance_new("SurfaceGui")
+surfaceGui.Name            = "Reflection"
+surfaceGui.Adornee         = reflectionPart
+surfaceGui.Face            = Enum.NormalId.Back
+surfaceGui.AlwaysOnTop     = true
+surfaceGui.LightInfluence  = 0
+surfaceGui.ResetOnSpawn    = false
+surfaceGui.ClipsDescendants = true
+surfaceGui.SizingMode      = Enum.SurfaceGuiSizingMode.FixedSize
+surfaceGui.CanvasSize      = Services.Workspace.CurrentCamera.ViewportSize
+-- gethui() não está disponível em todos os ambientes; PlayerGui é o fallback.
+local reflectionGuiParent = (type(gethui) == "function" and gethui())
+    or Services.Players.LocalPlayer:WaitForChild("PlayerGui")
+surfaceGui.Parent          = reflectionGuiParent
+
+viewportFrame = Instance_new("ViewportFrame")
+viewportFrame.AnchorPoint          = Vector2_new(0.5, 0.5)
+viewportFrame.Position             = UDim2_fromScale(0.5, 0.5)
+viewportFrame.Size                 = UDim2_fromScale(1, 1)
+viewportFrame.BackgroundTransparency = 1
+viewportFrame.BorderSizePixel      = 0
+viewportFrame.Ambient              = Color3_new(0.7, 0.7, 0.7)
+viewportFrame.LightColor           = Color3_new(1, 1, 1)
+viewportFrame.LightDirection       = Vector3_new(0, 1, 0)
+viewportFrame.Parent               = surfaceGui
+
+viewportCamera = Instance_new("Camera")
+viewportCamera.Name       = "ReflectionCam"
+viewportCamera.CFrame     = Services.Workspace.CurrentCamera.CFrame
+viewportCamera.FieldOfView = Services.Workspace.CurrentCamera.FieldOfView
+viewportCamera.Parent     = viewportFrame
+viewportFrame.CurrentCamera = viewportCamera
+
+local gradient = Instance_new("UIGradient")
+gradient.Transparency = NumberSequence_new({
+    NumberSequenceKeypoint_new(0, 0.2),
+    NumberSequenceKeypoint_new(0.6, 0.4),
+    NumberSequenceKeypoint_new(1, 0.8)
+})
+gradient.Rotation = 90
+gradient.Parent   = viewportFrame
+
+renderConnection = Services.RunService:BindToRenderStep(
+    "ReflectionStep",
+    Enum.RenderPriority.Last.Value,
+    onRenderStep
+)
+
+for _, player in ipairs(Services.Players:GetPlayers()) do
+    trackPlayer(player)
+end
+
+Services.Players.PlayerAdded:Connect(function(player)
+    if viewportFrame then trackPlayer(player) end
+end)
+
+Services.Players.PlayerRemoving:Connect(function(player)
+    removeReference(player)
+    trackedPlayers[player] = nil
+end)
+
+-- ============================================================
+
+local function applyOCShaderPreset(name, sat, cont, tint, brightness, exposure, bloomIntensity, bloomSize, bloomThreshold, dofFocus, dofRadius, raysIntensity, raysSpread)
+    -- Atualiza a configuração compartilhada e as instâncias já criadas pelo motor.
+    VisualConfig.ColorCorrection = true
+    VisualConfig.Bloom = true
+    VisualConfig.DepthOfField = true
+    VisualConfig.Brightness = brightness
+    VisualConfig.Exposure = exposure
+    VisualConfig.Contrast = cont
+    VisualConfig.Saturation = sat
+    VisualConfig.BloomIntensity = bloomIntensity
+    VisualConfig.BloomSize = bloomSize
+    VisualConfig.BloomThreshold = bloomThreshold
+    VisualConfig.DOFFocus = dofFocus
+    VisualConfig.DOFRadius = dofRadius
+
+    Lighting.Brightness = math.max(brightness, 0)
+    Lighting.ExposureCompensation = exposure
+    color.Enabled = true
+    color.Brightness = brightness
+    color.Contrast = cont
+    color.Saturation = sat
+    color.TintColor = tint
+    bloom.Enabled = true
+    bloom.Intensity = bloomIntensity
+    bloom.Size = bloomSize
+    bloom.Threshold = bloomThreshold
+    dof.Enabled = true
+    dof.FocusDistance = dofFocus
+    dof.InFocusRadius = dofRadius
+    colorGrading.Enabled = true
+    sunRays.Enabled = true
+    sunRays.Intensity = raysIntensity or 0.16
+    sunRays.Spread = raysSpread or 0.45
+    print("[Shaders Tab] Preset aplicado: " .. name)
+end
+
+return applyOCShaderPreset
+            end)()
+        end)
+        if not ok then
+            warn("[Shaders Tab] Não foi possível iniciar OC_engine: " .. tostring(result))
+            return
+        end
+        __ocApplyPreset = result
+    end
+    local ok, err = pcall(__ocApplyPreset, name, ...)
+    if not ok then warn("[Shaders Tab] Erro ao aplicar preset: " .. tostring(err)) end
+end
+
+ShadersTab.AddButton("Neon cyber", function()
+    __ensureOCAndApply("Neon cyber", 0.32, 0.24, Color3.fromRGB(250, 230, 255), 0.035, 0.28, 0.34, 32, 0.72, 72, 38, 0.22, 0.58)
+end)
+ShadersTab.AddButton("Pastel vintage", function()
+    __ensureOCAndApply("Pastel vintage", -0.14, 0.08, Color3.fromRGB(255, 240, 225), 0.015, 0.12, 0.16, 24, 0.88, 95, 55, 0.10, 0.38)
+end)
+ShadersTab.AddButton("Nordic Cold", function()
+    __ensureOCAndApply("Nordic Cold", -0.25, 0.16, Color3.fromRGB(215, 235, 255), 0.02, 0.18, 0.18, 26, 0.82, 90, 48, 0.14, 0.46)
+end)
+ShadersTab.AddButton("Blockbuster", function()
+    __ensureOCAndApply("Blockbuster", 0.08, 0.20, Color3.fromRGB(242, 248, 255), 0.025, 0.22, 0.30, 30, 0.76, 78, 42, 0.24, 0.62)
+end)
+ShadersTab.AddButton("Soft Filme", function()
+    __ensureOCAndApply("Soft Filme", -0.05, 0.12, Color3.fromRGB(248, 246, 240), 0.01, 0.10, 0.12, 22, 0.92, 105, 60, 0.08, 0.34)
+end)
+ShadersTab.AddButton("Clean Neutral", function()
+    __ensureOCAndApply("Clean Neutral", -0.08, 0.04, Color3.fromRGB(255, 255, 255), 0.02, 0.14, 0.10, 20, 0.95, 110, 65, 0.12, 0.40)
+end)
+
